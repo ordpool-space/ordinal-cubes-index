@@ -1,11 +1,16 @@
 // Minimal client for our own ord instance (https://ord.ordpool.space).
-// JSON API is enabled. No auth, no rate limit (it's ours).
+// JSON API is enabled, no auth. The instance limits requests per client
+// and answers 429 with Retry-After when the indexer outpaces that limit.
+//
+// Rate limit: a 429 waits exactly the Retry-After it names and repeats the
+// same request. It does not count as an attempt and has no cap, so a run
+// slows down to the limit instead of aborting.
 //
 // Retry policy: network errors, 5xx, AND 404. The 404 is deliberate: a
 // transient upstream hiccup can surface as a short-lived 404 that
 // resolves within seconds, so one 404 is not proof the inscription is
-// gone. All other non-2xx statuses (403, 429, …) throw immediately with
-// no retry.
+// gone. All other non-2xx statuses (403, …) throw immediately with no
+// retry.
 
 export const ORD_BASE = process.env.ORD_BASE || 'https://ord.ordpool.space';
 
@@ -15,6 +20,25 @@ const RETRY_ATTEMPTS = Number(process.env.ORD_RETRY_ATTEMPTS ?? 3);
 const RETRY_BASE_MS = Number(process.env.ORD_RETRY_BASE_MS ?? 750);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Wait used when a 429 carries no readable Retry-After. */
+const RATE_LIMIT_FALLBACK_MS = 1000;
+
+/**
+ * Milliseconds a 429 asks us to wait: Retry-After as delta-seconds or as an
+ * HTTP date (RFC 9110 §10.2.3), else `RATE_LIMIT_FALLBACK_MS`.
+ */
+export function retryAfterMs(value, now = Date.now()) {
+  if (value === null || value === undefined || value === '') return RATE_LIMIT_FALLBACK_MS;
+  const trimmed = String(value).trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  const date = Date.parse(trimmed);
+  if (Number.isNaN(date)) return RATE_LIMIT_FALLBACK_MS;
+  return Math.max(0, date - now);
+}
+
+/** How many 429s this process has waited out, for the run summary. */
+export const rateLimitStats = { waits: 0, waitedMs: 0 };
 
 function isRetryableStatus(status) {
   return status === 404 || (status >= 500 && status <= 599);
@@ -41,6 +65,14 @@ async function fetchWithRetry(path, headers) {
       status = res.status;
       lastStatus = status;
       if (res.ok) return res;
+      if (status === 429) {
+        const wait = retryAfterMs(res.headers?.get?.('retry-after'));
+        rateLimitStats.waits++;
+        rateLimitStats.waitedMs += wait;
+        await sleep(wait);
+        attempt--;
+        continue;
+      }
       if (status === 404) saw404 = true;
       if (!isRetryableStatus(status)) {
         throw new OrdRequestError(`ord ${path} → HTTP ${status}`, { lastStatus: status, saw404 });

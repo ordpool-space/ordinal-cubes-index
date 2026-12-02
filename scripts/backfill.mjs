@@ -13,9 +13,9 @@
 //   BATCH_COMMIT=20000 node scripts/backfill.mjs
 //
 // Output is identical to grind.mjs: data/cubes.json + data/cursor.json.
-// Run from your own box; we control ord.ordpool.space so rate limiting is
-// not a concern, but be polite — start at modest concurrency and watch ord
-// CPU. Re-runnable: each batch commits progress.
+// Run from your own box. ord.ordpool.space limits requests per client; above
+// the limit ord.mjs waits out each 429 (Retry-After), so higher concurrency
+// past that point only adds waiting. Re-runnable: each batch commits progress.
 
 import path from 'node:path';
 import { getInscription, getContent, getStatus } from './ord.mjs';

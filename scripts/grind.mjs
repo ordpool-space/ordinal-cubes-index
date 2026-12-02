@@ -11,7 +11,7 @@
 // Designed to be idempotent: re-running with no new inscriptions is a no-op.
 
 import path from 'node:path';
-import { getInscription, getContent, getStatus, isNotFoundError } from './ord.mjs';
+import { getInscription, getContent, getStatus, isNotFoundError, rateLimitStats } from './ord.mjs';
 import { getFirstOwnerAddress, revealTxidFromInscriptionId } from './esplora.mjs';
 import { parseCube } from './parse-cube.mjs';
 import { applyPositionalNames } from './sort.mjs';
@@ -224,6 +224,7 @@ async function main() {
   console.log(`  Reached tip:    ${reachedTip}`);
   console.log(`  Remaining gap:  ${(tip - newCursor.lastScannedNumber).toLocaleString()}`);
   console.log(`  Took:           ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
+  console.log(`  Rate limited:   ${rateLimitStats.waits}× 429, waited ${(rateLimitStats.waitedMs / 1000).toFixed(1)}s`);
 }
 
 runMain(main);
