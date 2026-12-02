@@ -105,7 +105,7 @@ Each `BATCH_COMMIT` (default 10000) inscriptions, progress is committed to `cube
 
 **Phase C — Steady state** (`.github/workflows/grind.yml`)
 
-Continuous cron runs `scripts/grind.mjs` with the default 5000-iteration budget. Picks up wherever the cursor left off. If anything changed, commits and pushes. Idempotent — re-running with no new inscriptions is a no-op.
+Each run of `scripts/grind.mjs` picks up wherever the cursor left off and walks until it reaches the tip or its 8-minute time budget is used up, then writes the cursor; if anything changed, the workflow commits and pushes. A run still behind the tip starts the next run itself (`workflow_dispatch`), so a backlog shrinks run after run; the 10-minute cron starts one when nothing else does. Our ord instance limits requests per client; above that limit the client waits out each 429 (Retry-After), so a long run slows down instead of failing. A run that stops early (timeout, kill, a cube whose content cannot be read) leaves the cursor in front of what it has not finished, and the next run continues from there. Idempotent: re-running with no new inscriptions is a no-op.
 
 **Phase D — Rarity** (`scripts/rarity.mjs`, runs after every grind)
 
@@ -146,9 +146,10 @@ Collections come from the frozen [Magic Eden archive](https://github.com/ordpool
 node --version  # >=22
 
 npm run bootstrap            # one-time: pull from ME archive, validate, write cubes.json
-npm run grind                # walk forward 5000 inscriptions
-MAX_ITERATIONS=50000 npm run grind   # bigger budget for backfill
-STOP_AT_TIP=1 npm run grind          # stop the moment we reach the tip
+npm run grind                         # walk to the tip, or for 8 minutes
+GRIND_BUDGET_MS=3600000 npm run grind # a longer time budget for a backfill
+MAX_ITERATIONS=50000 npm run grind    # an inscription cap as well
+STOP_AT_TIP=1 npm run grind           # stop at the tip seen at the start
 ```
 
 `ORD_BASE` env var overrides the default ord endpoint (`https://ord.ordpool.space`) — useful for running against a local ord during dev.

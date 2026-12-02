@@ -5,15 +5,15 @@ on:
     # Every 10 min, off the hour-boundary (:07 not :00) to reduce
     # GitHub Actions runner contention.
     - cron: "7,17,27,37,47,57 * * * *"
+  # Also started by a run that ended behind the tip (last step), so a backlog
+  # does not wait for the cron, which GitHub fires far less often than every
+  # 10 minutes.
   workflow_dispatch:
-    inputs:
-      max_iterations:
-        description: "How many inscriptions to walk this run"
-        default: "5000"
-        required: false
 
 permissions:
   contents: write
+  # `gh workflow run` in the last step.
+  actions: write
 
 # Never overlap. Concurrency serializes runs so a slow grind can't
 # race with a queued one. Combined with the "regression safety net"
@@ -37,7 +37,9 @@ env:
 jobs:
   grind:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The grind's own time budget is 8 minutes; the rest is checkout, rarity
+    # and push. A run cut off here wrote no cursor, and the next one repeats it.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,8 +50,7 @@ jobs:
           node-version: 26
 
       - name: Grind
-        env:
-          MAX_ITERATIONS: ${{ inputs.max_iterations || '5000' }}
+        id: grind
         run: npm run grind
 
       # Resolves the sides of any new cube (content type, image probe in the
@@ -116,3 +117,14 @@ jobs:
 
           echo "push failed after 5 attempts"
           exit 1
+
+      # Still behind the tip and moving: start the next run now. A run started
+      # with the workflow's GITHUB_TOKEN through workflow_dispatch does start a
+      # new workflow run (unlike a push with that token). The concurrency group
+      # queues it behind this one. A run that reached the tip, or made no
+      # progress, starts nothing, so the chain ends there.
+      - name: Start the next run while behind
+        if: steps.grind.outputs.behind == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run grind.yml --ref main -R "${{ github.repository }}"

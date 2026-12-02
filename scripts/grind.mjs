@@ -4,13 +4,19 @@
 // list, identifies cubes (HTML inscriptions matching the cube marker), and
 // appends any finds to data/cubes.json. Re-sorts and re-numbers afterwards.
 //
-//   npm run grind                       # default 5000 iterations
-//   MAX_ITERATIONS=50000 npm run grind  # backfill mode
-//   STOP_AT_TIP=1 npm run grind         # exit early when caught up
+// A run walks until it reaches the tip or its time budget is used up, then
+// writes the cursor. In CI it also reports whether it is still behind
+// (`behind=true` in $GITHUB_OUTPUT), and the workflow starts the next run.
+//
+//   npm run grind                          # to the tip, or 8 minutes
+//   GRIND_BUDGET_MS=60000 npm run grind    # a shorter time budget
+//   MAX_ITERATIONS=50000 npm run grind     # an inscription cap as well
+//   STOP_AT_TIP=1 npm run grind            # stop at the tip seen at start
 //
 // Designed to be idempotent: re-running with no new inscriptions is a no-op.
 
 import path from 'node:path';
+import { appendFile } from 'node:fs/promises';
 import { getInscription, getContent, getStatus, isNotFoundError, rateLimitStats } from './ord.mjs';
 import { getFirstOwnerAddress, revealTxidFromInscriptionId } from './esplora.mjs';
 import { parseCube } from './parse-cube.mjs';
@@ -23,8 +29,17 @@ import { runMain } from './cli.mjs';
 const CUBES_PATH = path.join(DATA_DIR, 'cubes.json');
 const CURSOR_PATH = path.join(DATA_DIR, 'cursor.json');
 
-const MAX_ITERATIONS = Number(process.env.MAX_ITERATIONS ?? 5000);
+const MAX_ITERATIONS = Number(process.env.MAX_ITERATIONS ?? Infinity);
 const STOP_AT_TIP = process.env.STOP_AT_TIP === '1';
+
+// Time budget of one run: 8 minutes, so a run plus checkout and push stays
+// inside the workflow's 10-minute timeout and the 10-minute schedule. A run
+// still behind the tip at the end hands over to the next one.
+const TIME_BUDGET_MS = Number(process.env.GRIND_BUDGET_MS ?? 8 * 60_000);
+
+// How many inscriptions ahead one prefetch fetches. Small enough that a
+// window started just before the budget runs out ends shortly after it.
+const PREFETCH_WINDOW = 1000;
 const HEARTBEAT_EVERY = 500;
 
 // Metadata prefetch width. The walk follows `next` one id at a time, so on its
@@ -85,7 +100,7 @@ async function main() {
 
   console.log(`Cursor: ${cursor.lastScannedId} (#${cursor.lastScannedNumber})`);
   console.log(`Tip:    ${tip}  (gap ${(tip - cursor.lastScannedNumber).toLocaleString()})`);
-  console.log(`Budget: ${MAX_ITERATIONS} iterations`);
+  console.log(`Budget: ${TIME_BUDGET_MS / 1000}s${Number.isFinite(MAX_ITERATIONS) ? `, at most ${MAX_ITERATIONS} inscriptions` : ''}`);
 
   const knownIds = new Set(cubes.map((c) => c.inscriptionId));
   const foundThisRun = [];
@@ -108,17 +123,17 @@ async function main() {
     throw err;
   }
 
-  // Pull the range ahead of the cursor in parallel, so the walk below reads
-  // metadata from memory instead of paying a round-trip before it can even learn
-  // the next id. Bounded by the same iteration budget the walk uses. Anchored on
-  // currentMeta.number (what ord says) rather than the persisted cursor number.
-  const prefetched = await prefetchByNumber(
-    currentMeta.number + 1,
-    Math.min(tip, currentMeta.number + MAX_ITERATIONS),
-  );
+  // Pull the range ahead of the cursor in parallel, one window at a time, so the
+  // walk below reads metadata from memory instead of paying a round-trip before
+  // it can even learn the next id. Anchored on currentMeta.number (what ord
+  // says) rather than the persisted cursor number.
+  let prefetched = new Map();
+  let prefetchedTo = currentMeta.number;
+  let knownTip = tip;
 
   let iter = 0;
   let reachedTip = false;
+  let outOfTime = false;
 
   while (iter < MAX_ITERATIONS) {
     const nextId = currentMeta.next;
@@ -126,6 +141,16 @@ async function main() {
       reachedTip = true;
       console.log('  reached tip — no more inscriptions');
       break;
+    }
+    if (Date.now() - startedAt >= TIME_BUDGET_MS) {
+      outOfTime = true;
+      console.log(`  time budget of ${TIME_BUDGET_MS / 1000}s used up — handing over to the next run`);
+      break;
+    }
+    if (currentMeta.number >= prefetchedTo) {
+      if (currentMeta.number >= knownTip) knownTip = (await getStatus()).blessed_inscriptions - 1;
+      prefetchedTo = Math.min(knownTip, currentMeta.number + PREFETCH_WINDOW, currentMeta.number + (MAX_ITERATIONS - iter));
+      prefetched = await prefetchByNumber(currentMeta.number + 1, prefetchedTo);
     }
 
     let nextMeta;
@@ -145,8 +170,17 @@ async function main() {
     }
 
     if (looksLikeCubeShape(nextMeta) && !knownIds.has(nextId)) {
+      // A body we could not read is not a body that is no cube: stop in front
+      // of this inscription, so the cursor stays before it and the next run
+      // reads it again instead of skipping a cube for good.
+      let body;
       try {
-        const body = await getContent(nextId);
+        body = await getContent(nextId);
+      } catch (err) {
+        console.warn(`  content fetch failed for ${nextId}: ${err.message} — stopping before it; the next run retries it`);
+        break;
+      }
+      try {
         const attributes = parseCube(body);
         if (attributes) {
           // First-owner address = the mint recipient's ordinals address,
@@ -176,7 +210,7 @@ async function main() {
           console.log(`  ✓ cube #?: ${nextId} (number ${nextMeta.number})`);
         }
       } catch (err) {
-        console.warn(`  content fetch failed for ${nextId}: ${err.message}`);
+        console.warn(`  cube parse failed for ${nextId}: ${err.message}`);
       }
     }
 
@@ -185,7 +219,7 @@ async function main() {
     iter++;
 
     if (iter % HEARTBEAT_EVERY === 0) {
-      console.log(`  …${iter}/${MAX_ITERATIONS} (at number ${currentMeta.number})`);
+      console.log(`  …${iter} walked (at number ${currentMeta.number}, ${((Date.now() - startedAt) / 1000).toFixed(0)}s)`);
     }
 
     if (STOP_AT_TIP && currentMeta.number >= tip) {
@@ -200,6 +234,13 @@ async function main() {
     cubes.push(...foundThisRun);
     const renamed = applyPositionalNames(cubes);
     await writeJson(CUBES_PATH, renamed);
+  }
+
+  // Still behind and moving: the workflow starts the next run. A run that made
+  // no progress does not, so a link that keeps failing cannot start a chain.
+  const behind = !reachedTip && iter > 0;
+  if (process.env.GITHUB_OUTPUT) {
+    await appendFile(process.env.GITHUB_OUTPUT, `behind=${behind}\n`);
   }
 
   const newCursor = {
@@ -222,7 +263,9 @@ async function main() {
   console.log(`  Total cubes:    ${cubes.length}`);
   console.log(`  New cursor:     ${newCursor.lastScannedId} (#${newCursor.lastScannedNumber})`);
   console.log(`  Reached tip:    ${reachedTip}`);
-  console.log(`  Remaining gap:  ${(tip - newCursor.lastScannedNumber).toLocaleString()}`);
+  console.log(`  Out of time:    ${outOfTime}`);
+  console.log(`  Behind:         ${behind}`);
+  console.log(`  Remaining gap:  ${Math.max(0, knownTip - newCursor.lastScannedNumber).toLocaleString()}`);
   console.log(`  Took:           ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
   console.log(`  Rate limited:   ${rateLimitStats.waits}× 429, waited ${(rateLimitStats.waitedMs / 1000).toFixed(1)}s`);
 }
