@@ -1,9 +1,9 @@
 {
-  "lastScannedId": "16fdfb1fd08f78ddebf0f1beeec7f2fa257abff44ccca28dfba12bea3108bcb5i0",
-  "lastScannedNumber": 128299710,
-  "lastScannedBlockHeight": 981159,
-  "lastScannedBlockTimestamp": 1797935372,
-  "blessedTipAtLastRun": 128299710,
-  "lastScanAt": "2026-12-22T10:27:37.507Z",
+  "lastScannedId": "fbcc2641d663b872e947d79f4e15045f818286da335d8bc50fcf97ea5591b8cfi0",
+  "lastScannedNumber": 128300748,
+  "lastScannedBlockHeight": 981198,
+  "lastScannedBlockTimestamp": 1797960998,
+  "blessedTipAtLastRun": 128300748,
+  "lastScanAt": "2026-12-22T17:40:47.644Z",
   "source": "grind"
 }
