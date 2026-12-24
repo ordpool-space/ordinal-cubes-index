@@ -13,6 +13,7 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { brotliCompressSync } from 'node:zlib';
 
 const GRIND = path.join(path.dirname(fileURLToPath(import.meta.url)), 'grind.mjs');
 const RENDERER = 'fed0eb2d943b1b6ce83c1d7bfb4639d3d44c7fdb161b1037c2fadaf630e55a55i0';
@@ -24,8 +25,8 @@ const LAST = 1029;
 const CUBES = [1010, 1020];
 const idOf = (n) => `${n.toString(16).padStart(64, '0')}i0`;
 
-function metaOf(n) {
-  const cube = CUBES.includes(n);
+function metaOf(n, cubes = CUBES) {
+  const cube = cubes.includes(n);
   return {
     id: idOf(n),
     number: n,
@@ -34,13 +35,16 @@ function metaOf(n) {
     content_type: cube ? 'text/html;charset=utf-8' : 'image/png',
     content_length: cube ? CUBE_BODY.length : 100,
     next: n < LAST ? idOf(n + 1) : null,
+    previous: n > FIRST ? idOf(n - 1) : null,
   };
 }
 
 /**
  * The stub: `/status`, `/inscription/<number|id>`, `/content/<id>` and
  * esplora's `/tx/<txid>`. `faults.content` answers 500 for one id's content;
- * `faults.hang` never answers the metadata of one number.
+ * `faults.hang` never answers the metadata of one number. `faults.cubes` are
+ * the numbers that are cubes, `faults.meta` and `faults.body` answer the
+ * metadata or the content of a number themselves.
  */
 async function startStub(faults = {}) {
   const byId = new Map();
@@ -54,11 +58,13 @@ async function startStub(faults = {}) {
       const n = /^\d+$/.test(m[1]) ? Number(m[1]) : byId.get(m[1]);
       if (n === undefined || n < FIRST || n > LAST) { res.writeHead(404); return res.end(); }
       if (n === faults.hang) return undefined;
+      if (faults.meta?.[n]) return faults.meta[n](res);
       if (faults.slowMs) return void setTimeout(() => json(metaOf(n)), faults.slowMs);
-      return json(metaOf(n));
+      return json(metaOf(n, faults.cubes));
     }
     m = url.match(/^\/content\/(.+)$/);
     if (m) {
+      if (faults.body?.[byId.get(m[1])]) return faults.body[byId.get(m[1])](res);
       if (m[1] === faults.content) { res.writeHead(500); return res.end(); }
       res.writeHead(200, { 'content-type': 'text/html;charset=utf-8' });
       return res.end(CUBE_BODY);
@@ -198,4 +204,108 @@ test('a cube whose content cannot be fetched stops the walk before it; the next 
     assert.equal(next.code, 0, next.out);
   } finally { await stub.close(); }
   assert.deepEqual(await stateOf(dir), reference);
+});
+
+// --- an inscription that cannot be read --------------------------------------
+
+const status = (code) => (res) => { res.writeHead(code); res.end(); };
+const unreadOf = async (dir) => JSON.parse(await readFile(path.join(dir, 'unread.json'), 'utf-8'));
+const numbersOf = (s) => s.cubes.map((c) => c.inscriptionNumber);
+
+/** One run against a stub of its own; it has to end cleanly. */
+async function runWith(dir, faults, env) {
+  const stub = await startStub(faults);
+  try {
+    const run = await grind(dir, stub.base, { env });
+    assert.equal(run.code, 0, run.out);
+    return run;
+  } finally { await stub.close(); }
+}
+
+const WITH_1012 = [1010, 1012, 1020];
+
+for (const [name, body] of [
+  ['a body that decodes to far more than a cube', (res) => {
+    res.writeHead(200, { 'content-type': 'text/html;charset=utf-8', 'content-encoding': 'br' });
+    res.end(brotliCompressSync(Buffer.alloc(32 * 1024 * 1024, 32)));
+  }],
+  ['a body ord does not serve (451)', status(451)],
+]) {
+  test(`${name} is no cube, and the walk reaches the tip in the same run`, async () => {
+    const reference = await uninterrupted();
+    const dir = await freshDataDir();
+    await runWith(dir, { cubes: WITH_1012, body: { 1012: body } });
+    assert.deepEqual(await stateOf(dir), reference);
+    assert.deepEqual(await unreadOf(dir), { stoppedAt: null, retry: [] });
+  });
+}
+
+for (const { name, faults, runs, listed } of [
+  { name: 'content answers 404', faults: { body: { 1012: status(404) } }, runs: 3, listed: [[idOf(1012), 1012]] },
+  { name: 'content answers 500', faults: { body: { 1012: status(500) } }, runs: 3, listed: [[idOf(1012), 1012]] },
+  { name: 'content answers 406', faults: { body: { 1012: status(406) } }, runs: 1, listed: [[idOf(1012), 1012]] },
+  { name: 'content never ends', faults: { body: { 1012: (res) => { res.writeHead(200); res.write('<html>'); } } }, runs: 3, listed: [[idOf(1012), 1012]] },
+  { name: 'metadata answers 502', faults: { meta: { 1012: status(502) } }, runs: 3, listed: [[idOf(1012), 1012]] },
+  { name: 'metadata answers 404', faults: { meta: { 1012: status(404) } }, runs: 3, listed: [[idOf(1012), 1012]] },
+  { name: 'metadata of two in a row answers 502', faults: { meta: { 1012: status(502), 1013: status(502) } }, runs: 3, listed: [[idOf(1012), 1012], [null, 1013]] },
+]) {
+  test(`${name} in every run: the walk goes on behind it after ${runs} run(s), and it is indexed once it can be read`, async () => {
+    const env = { ORD_TIMEOUT_MS: '300' };
+    const dir = await freshDataDir();
+    for (let run = 1; run < runs; run++) {
+      const { out } = await runWith(dir, { cubes: WITH_1012, ...faults }, env);
+      assert.match(out, new RegExp(`::warning title=Walk stopped::in front of #1012, for ${run} run`));
+      assert.equal((await stateOf(dir)).cursor.lastScannedNumber, 1011);
+      assert.deepEqual(await unreadOf(dir), { stoppedAt: { inscriptionId: idOf(1012), inscriptionNumber: 1012, failedRuns: run }, retry: [] });
+    }
+    assert.doesNotMatch(await reported(dir), /newly_unread/);
+
+    const { out } = await runWith(dir, { cubes: WITH_1012, ...faults }, env);
+    const passed = await stateOf(dir);
+    assert.deepEqual([numbersOf(passed), passed.cursor.lastScannedNumber, passed.cursor.lastScannedId], [CUBES, LAST, idOf(LAST)]);
+    const unread = await unreadOf(dir);
+    assert.equal(unread.stoppedAt, null);
+    assert.deepEqual(unread.retry.map((e) => [e.inscriptionId, e.inscriptionNumber]), listed);
+    assert.match(await reported(dir), new RegExp(`newly_unread=${listed.length}$`));
+    assert.match(out, new RegExp(`::warning title=Inscriptions not read::${listed.length} on the retry list: #1012`));
+
+    // Still unreadable: it stays listed and named, and is not reported as new again.
+    const again = await runWith(dir, { cubes: WITH_1012, ...faults }, env);
+    assert.match(again.out, /::warning title=Inscriptions not read::/);
+    assert.equal((await reported(dir)).match(/newly_unread/g).length, 1);
+    assert.equal((await unreadOf(dir)).retry.length, listed.length);
+
+    await runWith(dir, { cubes: WITH_1012 });
+    assert.deepEqual(numbersOf(await stateOf(dir)), WITH_1012);
+    assert.deepEqual((await unreadOf(dir)).retry, []);
+  });
+}
+
+test('two different ones in a row: the cursor names an inscription that was read, and a listed one does not stop the walk twice', async () => {
+  const faults = { cubes: [1010, 1013, 1020], meta: { 1012: status(502) }, body: { 1013: status(500) } };
+  const dir = await freshDataDir();
+  for (let run = 1; run <= 3; run++) await runWith(dir, faults);
+  // Behind 1012 the walk met 1013 and stopped there; the cursor stands on the last one it read.
+  let { cursor } = await stateOf(dir);
+  assert.deepEqual([cursor.lastScannedId, cursor.lastScannedNumber], [idOf(1011), 1011]);
+  assert.deepEqual((await unreadOf(dir)).stoppedAt, { inscriptionId: idOf(1013), inscriptionNumber: 1013, failedRuns: 1 });
+  for (let run = 2; run <= 3; run++) await runWith(dir, faults);
+  const passed = await stateOf(dir);
+  assert.deepEqual([numbersOf(passed), passed.cursor.lastScannedNumber], [CUBES, LAST]);
+  assert.deepEqual((await unreadOf(dir)).retry.map((e) => e.inscriptionNumber), [1012, 1013]);
+});
+
+test('unreadable metadata at the tip: the walk waits in front of it until something follows', async () => {
+  const dir = await freshDataDir();
+  for (let run = 1; run <= 4; run++) await runWith(dir, { meta: { [LAST]: status(502) } });
+  assert.equal((await stateOf(dir)).cursor.lastScannedNumber, LAST - 1);
+  assert.deepEqual(await unreadOf(dir), { stoppedAt: { inscriptionId: idOf(LAST), inscriptionNumber: LAST, failedRuns: 4 }, retry: [] });
+});
+
+test('the inscription behind does not follow the one that cannot be read: the walk does not jump', async () => {
+  const dir = await freshDataDir();
+  const elsewhere = (res) => { res.writeHead(200); res.end(JSON.stringify({ ...metaOf(1013), previous: idOf(7) })); };
+  for (let run = 1; run <= 4; run++) await runWith(dir, { meta: { 1012: status(404), 1013: elsewhere } });
+  assert.equal((await stateOf(dir)).cursor.lastScannedNumber, 1011);
+  assert.deepEqual((await unreadOf(dir)).retry, []);
 });

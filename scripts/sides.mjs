@@ -38,6 +38,7 @@ import { DATA_DIR } from './data-dir.mjs';
 export const SIDES_PATH = path.join(DATA_DIR, 'sides.json');
 
 export const CONTENT_BASE = process.env.CONTENT_BASE || 'https://api.ordpool.space';
+const HEAD_TIMEOUT_MS = Number(process.env.HEAD_TIMEOUT_MS ?? 20_000);
 const HEAD_CONCURRENCY = Number(process.env.HEAD_CONCURRENCY ?? 4);
 /** How many unresolved `texture` facts one run tries to fill. */
 const TEXTURE_TOPUP_MAX = Number(process.env.TEXTURE_TOPUP_MAX ?? 400);
@@ -91,24 +92,30 @@ const UNREACHABLE = Object.freeze({
 /**
  * `HEAD /content/<id>` → `{ exists, contentType }`. 200 is an inscription
  * with content; 404 means unknown to the index; 400 (no content type in
- * the envelope) and 451 exist but cannot render. Anything else throws.
+ * the envelope), 406 (an encoding no browser reads) and 451 exist but cannot
+ * render. Anything else throws.
  */
 export async function headContent(id, base = CONTENT_BASE) {
-  const res = await fetch(`${base}/content/${id}`, { method: 'HEAD', headers: { 'User-Agent': UA } });
+  const res = await fetch(`${base}/content/${id}`, { method: 'HEAD', headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(HEAD_TIMEOUT_MS) });
   if (res.status === 200) return { exists: true, contentType: res.headers.get('content-type') };
   if (res.status === 404) return { exists: false, contentType: null };
-  if (res.status === 400 || res.status === 451) return { exists: true, contentType: null };
+  if (res.status === 400 || res.status === 406 || res.status === 451) return { exists: true, contentType: null };
   throw new Error(`content ${base}/content/${id} → HTTP ${res.status}`);
 }
 
-async function headAll(ids) {
+/** `headContent` for every id. One without a settled answer is named and left out, the others count. */
+async function headAll(ids, log) {
   const meta = new Map();
   const queue = [...ids];
   await Promise.all(
     Array.from({ length: HEAD_CONCURRENCY }, async () => {
       while (queue.length > 0) {
         const id = queue.shift();
-        meta.set(id, await headContent(id));
+        try {
+          meta.set(id, await headContent(id));
+        } catch (err) {
+          log(`sides: no settled answer for ${id}: ${err.message}`);
+        }
       }
     }),
   );
@@ -119,12 +126,14 @@ async function headAll(ids) {
  * Probes `ids`; a negative answer is confirmed by a second pass. Returns
  * only settled ids: positives, and negatives both passes agree on.
  */
-async function probeTwice(ids, log) {
-  const first = await probeImages(ids, { base: CONTENT_BASE, log });
-  const negatives = ids.filter((id) => first[id] && !first[id].renderable);
+async function probeTwice(ids, opts) {
+  const { log } = opts;
+  const first = await probeImages(ids, opts);
+  // A side that did not finish has been loaded on its own twice already.
+  const negatives = ids.filter((id) => first[id] && !first[id].renderable && !first[id].unfinished);
   if (negatives.length === 0) return first;
   log(`sides: re-probing ${negatives.length} negative(s) to confirm`);
-  const second = await probeImages(negatives, { base: CONTENT_BASE, log });
+  const second = await probeImages(negatives, opts);
   const settled = { ...first };
   for (const id of negatives) {
     if (!second[id] || second[id].renderable) delete settled[id];
@@ -139,7 +148,8 @@ async function probeTwice(ids, log) {
  * kept. Capped per run so a fact that can never be established does not make
  * every run pay for all of them.
  */
-async function topUpTexture(ids, sides, log) {
+async function topUpTexture(ids, sides, opts) {
+  const { log } = opts;
   // A side that does not render has nothing to texture; its `null` is the
   // final answer, not an open question, and must not be retried every run.
   const open = (id) =>
@@ -149,7 +159,7 @@ async function topUpTexture(ids, sides, log) {
   for (const id of malformed) sides[id].texture = null;
   if (todo.length === 0) return malformed.length;
   log(`sides: filling the texture fact on ${todo.length} entr${todo.length === 1 ? 'y' : 'ies'}`);
-  const probed = await probeImages(todo, { base: CONTENT_BASE, log });
+  const probed = await probeImages(todo, opts);
   let filled = malformed.length;
   for (const id of todo) {
     if (probed[id]) { sides[id].texture = probed[id].texture; filled++; }
@@ -161,11 +171,14 @@ async function topUpTexture(ids, sides, log) {
  * Resolves every side id that has no entry yet and adds it to `sides`
  * (mutated in place). Returns `{ resolved, unsettled }`: ids whose image
  * probe did not settle are left out, so the caller can keep the progress
- * and retry them on a later run.
+ * and retry them on a later run. No probe page starts after `deadline`.
  */
-export async function ensureSides(cubes, sides, { log = console.log } = {}) {
+export async function ensureSides(cubes, sides, { log = console.log, deadline = Infinity } = {}) {
   const all = [...collectSideIds(cubes)];
-  const toppedUp = await topUpTexture(all, sides, log);
+  // A side known to render, to tell a side that never finishes from a host that does not answer.
+  const control = Object.keys(sides).find((id) => sides[id].renderable && INSCRIPTION_ID.test(id));
+  const opts = { base: CONTENT_BASE, log, deadline, control };
+  const toppedUp = await topUpTexture(all, sides, opts);
   const missing = all.filter((id) => !sides[id]);
   if (missing.length === 0) return { resolved: toppedUp, unsettled: 0 };
 
@@ -176,9 +189,10 @@ export async function ensureSides(cubes, sides, { log = console.log } = {}) {
   log(`sides: ${missing.length} unresolved (${malformed.length} malformed ids recorded directly)`);
   if (toResolve.length === 0) return { resolved: toppedUp + malformed.length, unsettled: 0 };
 
-  const meta = await headAll(toResolve);
-  const probed = await probeTwice(toResolve, log);
-  const collections = await lookupCollections(toResolve);
+  const meta = await headAll(toResolve, log);
+  const answered = toResolve.filter((id) => meta.has(id));
+  const probed = await probeTwice(answered, opts);
+  const collections = await lookupCollections(answered);
 
   let resolved = 0;
   for (const id of toResolve) {

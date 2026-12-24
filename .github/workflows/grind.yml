@@ -37,9 +37,10 @@ env:
 jobs:
   grind:
     runs-on: ubuntu-latest
-    # The grind's own time budget is 8 minutes; the rest is checkout, rarity
-    # and push. A run cut off here wrote no cursor, and the next one repeats it.
-    timeout-minutes: 10
+    # The grind starts nothing after 8 minutes and the rarity step no probe page
+    # after 5; the rest is what is under way then, checkout and push. A run cut
+    # off here wrote no cursor, and the next one repeats it.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -56,7 +57,7 @@ jobs:
       # Resolves the sides of any new cube (content type, image probe in the
       # runner's Chrome, Magic Eden collection) and recomputes the score over
       # all cubes. With nothing new, both data files come out byte-identical.
-      # A run that cannot settle a side exits non-zero without touching
+      # A run that cannot settle a side names it and exits non-zero without touching
       # rarity.json; the grind's own result still ships, and the next run
       # retries the side. The step is marked, not fatal, for that reason.
       - name: Rarity
@@ -69,7 +70,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          git add data/cubes.json data/cursor.json data/sides.json data/rarity.json
+          git add data/cubes.json data/cursor.json data/sides.json data/rarity.json data/unread.json
 
           if git diff --cached --quiet; then
             echo "No changes."
@@ -128,3 +129,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run grind.yml --ref main -R "${{ github.repository }}"
+
+      # The index is pushed and the walk goes on; the run turns red once for
+      # every inscription that newly went onto the retry list. While one stands
+      # there, every run carries a warning that names it.
+      - name: Report inscriptions that could not be read
+        if: steps.grind.outputs.newly_unread != ''
+        run: |
+          echo "::error title=Inscriptions not read::${{ steps.grind.outputs.newly_unread }} went onto the retry list in this run (data/unread.json)"
+          exit 1

@@ -18,6 +18,9 @@ const UA = 'ordinal-cubes-index/1.0 (https://github.com/ordpool-space/ordinal-cu
 const RETRY_ATTEMPTS = Number(process.env.ESPLORA_RETRY_ATTEMPTS ?? 3);
 const RETRY_BASE_MS = Number(process.env.ESPLORA_RETRY_BASE_MS ?? 750);
 
+/** Deadline of one attempt, from the request to the last byte of the body. */
+const TIMEOUT_MS = Number(process.env.ESPLORA_TIMEOUT_MS ?? 20_000);
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function isRetryableStatus(status) {
@@ -31,6 +34,7 @@ async function getJson(path) {
     try {
       const res = await fetch(`${ESPLORA_BASE}${path}`, {
         headers: { 'Accept': 'application/json', 'User-Agent': UA },
+        signal: AbortSignal.timeout(TIMEOUT_MS),
       });
       status = res.status;
       if (res.ok) {

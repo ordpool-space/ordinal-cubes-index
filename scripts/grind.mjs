@@ -13,17 +13,21 @@
 //   MAX_ITERATIONS=50000 npm run grind     # an inscription cap as well
 //   STOP_AT_TIP=1 npm run grind            # stop at the tip seen at start
 //
+// An inscription that cannot be read stops the walk in front of it, and the
+// next run asks again. After a few such runs it goes onto a list
+// (data/unread.json) and the walk continues behind it; every run asks for the
+// listed ones again, so nothing is lost.
+//
 // Designed to be idempotent: re-running with no new inscriptions is a no-op.
 
 import path from 'node:path';
 import { appendFile } from 'node:fs/promises';
-import { getInscription, getContent, getStatus, isNotFoundError, rateLimitStats } from './ord.mjs';
-import { getFirstOwnerAddress, revealTxidFromInscriptionId } from './esplora.mjs';
-import { parseCube } from './parse-cube.mjs';
+import { getInscription, getStatus, isNotFoundError, isUnreadableEncodingError, rateLimitStats } from './ord.mjs';
+import { readCube } from './cube-reader.mjs';
 import { applyPositionalNames } from './sort.mjs';
 import { DATA_DIR } from './data-dir.mjs';
 import { readJson, writeJson } from './json-io.mjs';
-import { looksLikeCubeShape } from './cube-shape.mjs';
+import { countFailedRun, listForRetry, loadUnread, MAX_FAILED_RUNS, retryListed, saveUnread } from './unread.mjs';
 import { runMain } from './cli.mjs';
 
 const CUBES_PATH = path.join(DATA_DIR, 'cubes.json');
@@ -33,9 +37,12 @@ const MAX_ITERATIONS = Number(process.env.MAX_ITERATIONS ?? Infinity);
 const STOP_AT_TIP = process.env.STOP_AT_TIP === '1';
 
 // Time budget of one run: 8 minutes, so a run plus checkout and push stays
-// inside the workflow's 10-minute timeout and the 10-minute schedule. A run
+// well inside the workflow timeout and near the 10-minute schedule. A run
 // still behind the tip at the end hands over to the next one.
 const TIME_BUDGET_MS = Number(process.env.GRIND_BUDGET_MS ?? 8 * 60_000);
+
+// How long one run asks again for the inscriptions on the retry list.
+const RETRY_BUDGET_MS = Number(process.env.GRIND_RETRY_BUDGET_MS ?? 60_000);
 
 // How many inscriptions ahead one prefetch fetches. Small enough that a
 // window started just before the budget runs out ends shortly after it.
@@ -58,9 +65,10 @@ const CONCURRENCY = Number(process.env.ORD_CONCURRENCY ?? 8);
  * The `next` chain remains the source of truth for the walk; this map is only a
  * cache in front of it. A number that 404s, errors, or turns out not to sit on
  * the chain is simply absent, and the walk fetches that id directly. So a gap, a
- * reorg or a cursed inscription costs one request, never correctness.
+ * reorg or a cursed inscription costs one request, never correctness. Past
+ * `deadline` no further request starts.
  */
-async function prefetchByNumber(from, to) {
+async function prefetchByNumber(from, to, deadline) {
   if (to < from) return new Map();
 
   const numbers = [];
@@ -70,7 +78,7 @@ async function prefetchByNumber(from, to) {
   let nextIndex = 0;
 
   async function worker() {
-    while (nextIndex < numbers.length) {
+    while (nextIndex < numbers.length && Date.now() < deadline) {
       const n = numbers[nextIndex++];
       try {
         const meta = await getInscription(n);
@@ -87,6 +95,27 @@ async function prefetchByNumber(from, to) {
   return byId;
 }
 
+/**
+ * The first inscription behind `unreadId` that can be read, where `unreadId`
+ * is the one after number `before`. Null when none is known, or when the next
+ * one does not follow `unreadId`, so the chain has changed.
+ */
+async function firstReadableBehind(unreadId, before, prefetched) {
+  let found = null;
+  for (const meta of prefetched.values()) {
+    if (meta.number > before && (found === null || meta.number < found.number)) found = meta;
+  }
+  if (found === null) {
+    try {
+      found = await getInscription(before + 2);
+    } catch {
+      return null;
+    }
+  }
+  if (found.number === before + 1) return null;
+  if (found.number === before + 2 && found.previous !== unreadId) return null;
+  return found;
+}
 
 async function main() {
   const startedAt = Date.now();
@@ -104,11 +133,22 @@ async function main() {
 
   const knownIds = new Set(cubes.map((c) => c.inscriptionId));
   const foundThisRun = [];
+  const unread = await loadUnread();
+  const newlyUnread = [];
 
-  let currentId = cursor.lastScannedId;
+  /** Adds the inscription to the index when it is a cube; throws when it cannot be read. */
+  async function indexIfCube(meta) {
+    if (knownIds.has(meta.id)) return;
+    const cube = await readCube(meta);
+    if (!cube) return;
+    foundThisRun.push(cube);
+    knownIds.add(meta.id);
+    console.log(`  ✓ cube #?: ${meta.id} (number ${meta.number})`);
+  }
+
   let currentMeta;
   try {
-    currentMeta = await getInscription(currentId);
+    currentMeta = await getInscription(cursor.lastScannedId);
   } catch (err) {
     // ord tip can regress relative to our cursor (a reorg, or an
     // upstream hiccup that outlasts the retry budget). The cursor's
@@ -122,6 +162,16 @@ async function main() {
     }
     throw err;
   }
+
+  await retryListed(
+    unread,
+    async (entry) => indexIfCube(await getInscription(entry.inscriptionId ?? entry.inscriptionNumber)),
+    startedAt + Math.min(RETRY_BUDGET_MS, TIME_BUDGET_MS),
+  );
+
+  // The last inscription the walk has read. The cursor names it, because the
+  // next run starts by reading it once more.
+  let lastRead = currentMeta;
 
   // Pull the range ahead of the cursor in parallel, one window at a time, so the
   // walk below reads metadata from memory instead of paying a round-trip before
@@ -150,72 +200,58 @@ async function main() {
     if (currentMeta.number >= prefetchedTo) {
       if (currentMeta.number >= knownTip) knownTip = (await getStatus()).blessed_inscriptions - 1;
       prefetchedTo = Math.min(knownTip, currentMeta.number + PREFETCH_WINDOW, currentMeta.number + (MAX_ITERATIONS - iter));
-      prefetched = await prefetchByNumber(currentMeta.number + 1, prefetchedTo);
+      prefetched = await prefetchByNumber(currentMeta.number + 1, prefetchedTo, startedAt + TIME_BUDGET_MS);
     }
 
-    let nextMeta;
+    let nextMeta = null;
+    let failure = null;
     try {
       nextMeta = prefetched.get(nextId) ?? await getInscription(nextId);
+      await indexIfCube(nextMeta);
     } catch (err) {
-      if (isNotFoundError(err)) {
-        // Persistent 404 on a mid-walk id: ord isn't going to resolve
-        // this even after retries. Exit clean and let the next run
-        // pick up if the linked list heals; don't advance the cursor
-        // past a broken link.
-        console.warn(`  mid-walk 404 on ${nextId} — ord returned 404 after retries. Exiting clean.`);
-        return;
-      }
-      console.warn(`  fetch metadata failed for ${nextId}: ${err.message} — aborting run`);
-      break;
+      failure = err;
     }
 
-    if (looksLikeCubeShape(nextMeta) && !knownIds.has(nextId)) {
-      // A body we could not read is not a body that is no cube: stop in front
-      // of this inscription, so the cursor stays before it and the next run
-      // reads it again instead of skipping a cube for good.
-      let body;
-      try {
-        body = await getContent(nextId);
-      } catch (err) {
-        console.warn(`  content fetch failed for ${nextId}: ${err.message} — stopping before it; the next run retries it`);
+    if (failure) {
+      // An answer we could not read says nothing about the inscription: stop in
+      // front of it, so the next run asks again. One that stands on the retry
+      // list has had its runs, and an encoding this client does not read stays
+      // that way.
+      const number = nextMeta?.number ?? currentMeta.number + 1;
+      console.warn(`  cannot read ${nextId} (#${number}): ${failure.message}`);
+      const listed = unread.retry.some((e) => e.inscriptionId === nextId);
+      if (!listed) {
+        const failedRuns = countFailedRun(unread, nextId, number);
+        if (failedRuns < MAX_FAILED_RUNS && !isUnreadableEncodingError(failure)) {
+          console.warn(`  stopping before it (run ${failedRuns} of ${MAX_FAILED_RUNS}); the next run asks again`);
+          break;
+        }
+      }
+      // Without its metadata the way on is the next inscription that can be
+      // read. The cursor needs one: it starts the next run.
+      const behind = nextMeta ? null : await firstReadableBehind(nextId, currentMeta.number, prefetched);
+      if (!nextMeta && !behind) {
+        console.warn('  no readable inscription behind it yet; stopping before it');
         break;
       }
-      try {
-        const attributes = parseCube(body);
-        if (attributes) {
-          // First-owner address = the mint recipient's ordinals address,
-          // read from vout[0] of the reveal tx (immutable, so writes once
-          // and caches forever). Consumers filter cubes by this to derive
-          // "cubes minted by the currently-connected wallet" without any
-          // per-user storage. On failure (esplora hiccup, unrecognised
-          // script type) we log + persist null; the backfill script picks
-          // stragglers up on a re-run.
-          let firstOwner = null;
-          try {
-            const revealTxid = revealTxidFromInscriptionId(nextId);
-            firstOwner = await getFirstOwnerAddress(revealTxid);
-          } catch (err) {
-            console.warn(`  firstOwner fetch failed for ${nextId}: ${err.message}`);
-          }
-          foundThisRun.push({
-            inscriptionId: nextId,
-            inscriptionNumber: nextMeta.number,
-            blockHeight: nextMeta.height,
-            timestamp: nextMeta.timestamp,
-            contentLength: nextMeta.content_length,
-            firstOwner,
-            attributes,
-          });
-          knownIds.add(nextId);
-          console.log(`  ✓ cube #?: ${nextId} (number ${nextMeta.number})`);
-        }
-      } catch (err) {
-        console.warn(`  cube parse failed for ${nextId}: ${err.message}`);
+      const end = behind ? behind.number : number + 1;
+      for (let n = number; n < end; n++) {
+        if (listForRetry(unread, n === number ? nextId : null, n)) newlyUnread.push(n);
+      }
+      console.warn(`  on the retry list: ${end - number}, going on at #${end}`);
+      // Behind a listed one the walk may stand in front of another, whose runs count on.
+      if (!listed) unread.stoppedAt = null;
+      if (behind) {
+        // The walk reads `behind` itself next, as any other inscription.
+        currentMeta = { ...currentMeta, number: end - 1, next: behind.id };
+        prefetched.set(behind.id, behind);
+        continue;
       }
     }
 
-    currentId = nextId;
+    if (!failure) unread.stoppedAt = null;
     currentMeta = nextMeta;
+    lastRead = nextMeta;
     iter++;
 
     if (iter % HEARTBEAT_EVERY === 0) {
@@ -236,18 +272,27 @@ async function main() {
     await writeJson(CUBES_PATH, renamed);
   }
 
+  await saveUnread(unread);
+  // Lines GitHub shows on the page of the run.
+  if (unread.stoppedAt) {
+    console.log(`::warning title=Walk stopped::in front of #${unread.stoppedAt.inscriptionNumber}, for ${unread.stoppedAt.failedRuns} run(s)`);
+  }
+  if (unread.retry.length > 0) {
+    console.log(`::warning title=Inscriptions not read::${unread.retry.length} on the retry list: ${unread.retry.map((e) => `#${e.inscriptionNumber}`).join(', ')}`);
+  }
+
   // Still behind and moving: the workflow starts the next run. A run that made
   // no progress does not, so a link that keeps failing cannot start a chain.
   const behind = !reachedTip && iter > 0;
   if (process.env.GITHUB_OUTPUT) {
-    await appendFile(process.env.GITHUB_OUTPUT, `behind=${behind}\n`);
+    await appendFile(process.env.GITHUB_OUTPUT, `behind=${behind}\n${newlyUnread.length > 0 ? `newly_unread=${newlyUnread.length}\n` : ''}`);
   }
 
   const newCursor = {
-    lastScannedId: currentId,
-    lastScannedNumber: currentMeta.number,
-    lastScannedBlockHeight: currentMeta.height,
-    lastScannedBlockTimestamp: currentMeta.timestamp,
+    lastScannedId: lastRead.id,
+    lastScannedNumber: lastRead.number,
+    lastScannedBlockHeight: lastRead.height,
+    lastScannedBlockTimestamp: lastRead.timestamp,
     blessedTipAtLastRun: tip,
     lastScanAt: new Date().toISOString(),
     source: 'grind',
@@ -266,6 +311,7 @@ async function main() {
   console.log(`  Out of time:    ${outOfTime}`);
   console.log(`  Behind:         ${behind}`);
   console.log(`  Remaining gap:  ${Math.max(0, knownTip - newCursor.lastScannedNumber).toLocaleString()}`);
+  console.log(`  Not readable:   ${newlyUnread.length} new, ${unread.retry.length} on the retry list`);
   console.log(`  Took:           ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
   console.log(`  Rate limited:   ${rateLimitStats.waits}× 429, waited ${(rateLimitStats.waitedMs / 1000).toFixed(1)}s`);
 }

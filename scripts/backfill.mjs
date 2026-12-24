@@ -18,13 +18,11 @@
 // past that point only adds waiting. Re-runnable: each batch commits progress.
 
 import path from 'node:path';
-import { getInscription, getContent, getStatus } from './ord.mjs';
-import { getFirstOwnerAddress, revealTxidFromInscriptionId } from './esplora.mjs';
-import { parseCube } from './parse-cube.mjs';
+import { getInscription, getStatus } from './ord.mjs';
+import { readCube } from './cube-reader.mjs';
 import { applyPositionalNames } from './sort.mjs';
 import { DATA_DIR } from './data-dir.mjs';
 import { readJson, writeJson } from './json-io.mjs';
-import { looksLikeCubeShape } from './cube-shape.mjs';
 import { runMain } from './cli.mjs';
 
 const CUBES_PATH = path.join(DATA_DIR, 'cubes.json');
@@ -41,32 +39,8 @@ async function checkOne(n) {
   let meta;
   try { meta = await getInscription(n); }
   catch { return null; }
-  if (!looksLikeCubeShape(meta)) return null;
-  let body;
-  try { body = await getContent(meta.id); }
+  try { return await readCube(meta); }
   catch { return null; }
-  const attributes = parseCube(body);
-  if (!attributes) return null;
-  // firstOwner = mint recipient's ordinals address, from reveal-tx
-  // vout[0] (immutable). Same contract as grind.mjs — see esplora.mjs
-  // for the shape. Null when esplora can't decode; a later re-run
-  // fills it in.
-  let firstOwner = null;
-  try {
-    const revealTxid = revealTxidFromInscriptionId(meta.id);
-    firstOwner = await getFirstOwnerAddress(revealTxid);
-  } catch (err) {
-    console.warn(`  firstOwner fetch failed for ${meta.id}: ${err.message}`);
-  }
-  return {
-    inscriptionId: meta.id,
-    inscriptionNumber: meta.number,
-    blockHeight: meta.height,
-    timestamp: meta.timestamp,
-    contentLength: meta.content_length,
-    firstOwner,
-    attributes,
-  };
 }
 
 async function processBatch(start, end) {

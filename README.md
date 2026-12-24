@@ -105,7 +105,11 @@ Each `BATCH_COMMIT` (default 10000) inscriptions, progress is committed to `cube
 
 **Phase C — Steady state** (`.github/workflows/grind.yml`)
 
-Each run of `scripts/grind.mjs` picks up wherever the cursor left off and walks until it reaches the tip or its 8-minute time budget is used up, then writes the cursor; if anything changed, the workflow commits and pushes. A run still behind the tip starts the next run itself (`workflow_dispatch`), so a backlog shrinks run after run; the 10-minute cron starts one when nothing else does. Our ord instance limits requests per client; above that limit the client waits out each 429 (Retry-After), so a long run slows down instead of failing. A run that stops early (timeout, kill, a cube whose content cannot be read) leaves the cursor in front of what it has not finished, and the next run continues from there. Idempotent: re-running with no new inscriptions is a no-op.
+Each run of `scripts/grind.mjs` picks up wherever the cursor left off and walks until it reaches the tip or its 8-minute time budget is used up, then writes the cursor; if anything changed, the workflow commits and pushes. A run still behind the tip starts the next run itself (`workflow_dispatch`), so a backlog shrinks run after run; the 10-minute cron starts one when nothing else does. Our ord instance limits requests per client; above that limit the client waits out each 429 (Retry-After), so a long run slows down instead of failing. A run that stops early (timeout, kill) leaves the cursor in front of what it has not finished, and the next run continues from there. Idempotent: re-running with no new inscriptions is a no-op.
+
+Every request has a deadline and a size limit counted in decoded bytes. A body far larger than any cube is no cube.
+
+An inscription that cannot be read (metadata, or the content of one shaped like a cube) stops the walk in front of it, and the next run asks again. After three such runs, or at once when ord answers 406, it goes onto the retry list in `data/unread.json` and the walk continues behind it. Every run asks for the listed ones again, for up to a minute, so a cube among them enters the index as soon as it can be read. A run that puts something new on the list pushes its result and then ends red; while anything is listed, every run shows a warning with the numbers.
 
 **Phase D — Rarity** (`scripts/rarity.mjs`, runs after every grind)
 
@@ -121,7 +125,7 @@ Cubes are scored against each other, and the score moves with every new cube. Th
 - a face is black because its side does not render as an image (`black-side`), which covers missing inscriptions, text, HTML, JSON, 3D models and undecodable bytes;
 - a side was already claimed by an earlier cube (`reused-inscription`). Each cube claims its six inscriptions in mint order, block height first and inscription number within a block, whether or not the claiming cube is itself cursed. First is first.
 
-Every cube in `cubes.json` has a row in `rarity.json`, and every row is one of `scored`, `cursed` or `after-close`. The experiment closes after 10,000 scored cubes; later cubes are `after-close`, neither cursed nor scored. A run that cannot settle a side's image probe keeps the sides it did resolve, leaves `rarity.json` untouched and exits non-zero; the next run retries, so a brand-new cube can be missing from `rarity.json` for a run or two but is never published with a guessed status.
+Every cube in `cubes.json` has a row in `rarity.json`, and every row is one of `scored`, `cursed` or `after-close`. The experiment closes after 10,000 scored cubes; later cubes are `after-close`, neither cursed nor scored. A side in an encoding no browser reads, or one that does not finish loading on its own in 30 seconds, twice, while a side known to render does, counts as a side that does not render. A run that cannot settle a side names it, keeps the sides it did resolve, leaves `rarity.json` untouched and exits non-zero; the next run retries, so a brand-new cube can be missing from `rarity.json` for a run or two but is never published with a guessed status.
 
 **Score = tier bonus + popularity points.**
 
@@ -158,7 +162,7 @@ The same scripts index any chain whose hosts they are pointed at:
 
 | Variable | Default | What it points at |
 |---|---|---|
-| `DATA_DIR` | `data/` | where `cubes.json`, `cursor.json`, `sides.json` and `rarity.json` are read and written |
+| `DATA_DIR` | `data/` | where `cubes.json`, `cursor.json`, `unread.json`, `sides.json` and `rarity.json` are read and written |
 | `ORD_BASE` | `https://ord.ordpool.space` | the ord the grind walks |
 | `ESPLORA_BASE` | `https://api.ordpool.space/api` | the esplora `firstOwner` is read from |
 | `CONTENT_BASE` | `https://api.ordpool.space` | where the rarity run fetches and probes side content |

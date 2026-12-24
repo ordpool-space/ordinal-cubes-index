@@ -10,7 +10,13 @@
 // transient upstream hiccup can surface as a short-lived 404 that
 // resolves within seconds, so one 404 is not proof the inscription is
 // gone. All other non-2xx statuses (403, …) throw immediately with no
-// retry.
+// retry, and so does a body that breaks off, runs into the deadline or is
+// larger than its limit.
+//
+// Limits: every attempt has one deadline covering headers and body, and every
+// body a maximum size counted in decoded bytes (read-body.mjs).
+
+import { readCappedText } from './read-body.mjs';
 
 export const ORD_BASE = process.env.ORD_BASE || 'https://ord.ordpool.space';
 
@@ -18,6 +24,14 @@ const UA = 'ordinal-cubes-index/1.0 (https://github.com/ordpool-space/ordinal-cu
 
 const RETRY_ATTEMPTS = Number(process.env.ORD_RETRY_ATTEMPTS ?? 3);
 const RETRY_BASE_MS = Number(process.env.ORD_RETRY_BASE_MS ?? 750);
+
+/** Deadline of one attempt, from the request to the last byte of the body. */
+const TIMEOUT_MS = Number(process.env.ORD_TIMEOUT_MS ?? 20_000);
+
+/** Far above the 900 bytes of the longest cube (cube-shape.mjs). */
+export const MAX_CONTENT_BYTES = 64 * 1024;
+/** Twice the largest page our ord instance passes on. */
+export const MAX_JSON_BYTES = 8 * 1024 * 1024;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -54,17 +68,17 @@ class OrdRequestError extends Error {
   }
 }
 
-async function fetchWithRetry(path, headers) {
+async function fetchWithRetry(path, headers, maxBytes) {
   let lastReason = 'unknown';
   let lastStatus;
   let saw404 = false;
   for (let attempt = 1; attempt <= RETRY_ATTEMPTS; attempt++) {
     let status;
     try {
-      const res = await fetch(`${ORD_BASE}${path}`, { headers });
+      const res = await fetch(`${ORD_BASE}${path}`, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
       status = res.status;
       lastStatus = status;
-      if (res.ok) return res;
+      if (res.ok) return await readCappedText(res, maxBytes);
       if (status === 429) {
         const wait = retryAfterMs(res.headers?.get?.('retry-after'));
         rateLimitStats.waits++;
@@ -97,15 +111,14 @@ async function fetchWithRetry(path, headers) {
 }
 
 async function getJson(path) {
-  const res = await fetchWithRetry(path, { 'Accept': 'application/json', 'User-Agent': UA });
+  const text = await fetchWithRetry(path, { 'Accept': 'application/json', 'User-Agent': UA }, MAX_JSON_BYTES);
   // Malformed body → SyntaxError propagates to the caller unretried.
   // Ord's JSON is well-formed in practice; this hasn't happened.
-  return res.json();
+  return JSON.parse(text);
 }
 
 async function getText(path) {
-  const res = await fetchWithRetry(path, { 'User-Agent': UA });
-  return res.text();
+  return fetchWithRetry(path, { 'User-Agent': UA }, MAX_CONTENT_BYTES);
 }
 
 /**
@@ -142,3 +155,9 @@ export function isNotFoundError(err) {
   if (err instanceof OrdRequestError) return err.lastStatus === 404 || err.saw404 === true;
   return /HTTP 404/.test(err.message);
 }
+
+/** ord does not serve this inscription (451). An inscription is immutable, so nothing changes about it. */
+export const isHiddenError = (err) => err instanceof OrdRequestError && err.lastStatus === 451;
+
+/** The stored encoding is one this client does not read (406): asking again gives the same answer. */
+export const isUnreadableEncodingError = (err) => err instanceof OrdRequestError && err.lastStatus === 406;

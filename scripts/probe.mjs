@@ -11,6 +11,11 @@
 // Runs headless Chrome without any npm dependency: a temporary HTML page
 // loads a batch of images, writes the outcome into a <pre> once every
 // image has fired `load` or `error`, and `--dump-dom` prints the page.
+//
+// An image that never finishes keeps its page from reporting. The browser is
+// then stopped from outside and every side of that page is loaded in a browser
+// of its own, each with its own time limit, so the others still get their
+// answer and the one that does not finish is named.
 
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -23,6 +28,9 @@ export const INSCRIPTION_ID = /^[0-9a-f]{64}i\d+$/;
 
 const BATCH_SIZE = Number(process.env.PROBE_BATCH_SIZE ?? 50);
 const BUDGET_MS = Number(process.env.PROBE_BUDGET_MS ?? 60_000);
+/** When the browser is stopped, for a page with several sides and for a side on its own. */
+const PAGE_LIMIT_MS = Number(process.env.PROBE_PAGE_LIMIT_MS ?? BUDGET_MS + 30_000);
+const SIDE_LIMIT_MS = Number(process.env.PROBE_SIDE_LIMIT_MS ?? 30_000);
 
 const CHROME_CANDIDATES = [
   process.env.CHROME_BIN,
@@ -133,7 +141,8 @@ export function parseProbeOutput(dom) {
   return result;
 }
 
-async function runChrome(chrome, html) {
+/** The page's DOM once it is dumped; what there is of it when the browser ends early or is stopped after `limitMs`. */
+async function runChrome(chrome, html, limitMs) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cube-probe-'));
   try {
     const page = path.join(dir, 'probe.html');
@@ -171,10 +180,7 @@ async function runChrome(chrome, html) {
           child.kill();
           fn(value);
         };
-        const timer = setTimeout(
-          () => finish(reject, new Error(`chrome probe produced no DOM within ${BUDGET_MS + 30_000}ms`)),
-          BUDGET_MS + 30_000,
-        );
+        const timer = setTimeout(() => finish(resolve, stdout), limitMs);
         child.stdout.on('data', (chunk) => {
           stdout += chunk;
           if (stdout.includes('</html>')) finish(resolve, stdout);
@@ -184,8 +190,9 @@ async function runChrome(chrome, html) {
       });
     } finally {
       // Let the process go before its profile dir is removed underneath it.
-      await Promise.race([exited, new Promise((r) => setTimeout(r, 5_000)).then(() => child.kill('SIGKILL'))]);
+      const force = setTimeout(() => child.kill('SIGKILL'), 5_000);
       await exited;
+      clearTimeout(force);
     }
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 });
@@ -194,28 +201,52 @@ async function runChrome(chrome, html) {
 
 /**
  * Probes `ids` in batches. Resolves to `{ id → { renderable, width, height } }`
- * for every id that settled; ids of an incomplete batch are absent.
+ * for every id that settled; the others are absent. A side that does not
+ * finish on its own, twice, while `control` (a side known to render) does,
+ * settles as not renderable and carries `unfinished: true`.
  *
  * `base` is required and names the host that serves `/content/<id>`. It has no
  * default on purpose: the probe must ask the same host the cube renderer and the
  * mint form ask, so that a side which passes here is not judged differently
  * there. Callers pass `CONTENT_BASE`.
  */
-export async function probeImages(ids, { base, log = () => {} } = {}) {
+export async function probeImages(ids, { base, log = () => {}, control, deadline = Infinity } = {}) {
   if (!base) throw new Error('probeImages: `base` is required (the host serving /content/<id>)');
   const result = {};
   if (ids.length === 0) return result;
   const chrome = findChrome();
+  const load = async (batch, limitMs) => parseProbeOutput(await runChrome(chrome, buildProbeHtml(batch, base), limitMs));
+
+  async function loadAlone(id) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const parsed = await load([id], SIDE_LIMIT_MS);
+      if (parsed) return parsed[id];
+    }
+    const known = control ?? Object.keys(result).find((other) => result[other].renderable);
+    const hostAnswers = known !== undefined && (await load([known], SIDE_LIMIT_MS))?.[known]?.renderable === true;
+    log(`  side ${id} does not finish within ${SIDE_LIMIT_MS}ms${hostAnswers ? '' : ', and neither does a side known to render; left open'}`);
+    return hostAnswers ? { renderable: false, width: 0, height: 0, texture: null, unfinished: true } : undefined;
+  }
+
   for (let i = 0; i < ids.length; i += BATCH_SIZE) {
     const batch = ids.slice(i, i + BATCH_SIZE);
-    const dom = await runChrome(chrome, buildProbeHtml(batch, base));
-    const parsed = parseProbeOutput(dom);
-    if (!parsed) {
-      log(`  probe batch ${i / BATCH_SIZE + 1}: incomplete after ${BUDGET_MS}ms, ${batch.length} ids left unprobed`);
+    const name = `probe batch ${i / BATCH_SIZE + 1}`;
+    if (Date.now() >= deadline) {
+      log(`  ${name}: no time left in this run, ${ids.length - i} ids left unprobed`);
+      break;
+    }
+    const parsed = await load(batch, PAGE_LIMIT_MS);
+    if (parsed) {
+      Object.assign(result, parsed);
+      log(`  ${name}: ${Object.keys(parsed).length} ids settled`);
       continue;
     }
-    Object.assign(result, parsed);
-    log(`  probe batch ${i / BATCH_SIZE + 1}: ${Object.keys(parsed).length} ids settled`);
+    log(`  ${name}: not finished, loading its ${batch.length} ids one by one`);
+    for (const id of batch) {
+      if (Date.now() >= deadline) break;
+      const alone = await loadAlone(id);
+      if (alone) result[id] = alone;
+    }
   }
   return result;
 }

@@ -21,13 +21,16 @@ import { runMain } from './cli.mjs';
 const CUBES_PATH = path.join(DATA_DIR, 'cubes.json');
 const RARITY_PATH = path.join(DATA_DIR, 'rarity.json');
 
+/** How long one run starts probe pages; what is left open is resolved by the next run. */
+const PROBE_RUN_BUDGET_MS = Number(process.env.PROBE_RUN_BUDGET_MS ?? 5 * 60_000);
+
 async function main() {
   const startedAt = Date.now();
   const cubes = JSON.parse(await readFile(CUBES_PATH, 'utf-8'));
   const sides = await loadSides();
 
   if (process.env.SKIP_SIDES !== '1') {
-    const { resolved, unsettled } = await ensureSides(cubes, sides);
+    const { resolved, unsettled } = await ensureSides(cubes, sides, { deadline: startedAt + PROBE_RUN_BUDGET_MS });
     if (resolved > 0) await saveSides(sides);
     // No half-scored index: the settled sides are kept for the next run,
     // rarity.json stays as it was, and this run reports the failure.

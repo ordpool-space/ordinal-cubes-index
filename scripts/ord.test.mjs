@@ -82,7 +82,7 @@ test('a 429 waits for Retry-After and repeats the same request until it passes',
     urls.push(url);
     times.push(Date.now());
     if (urls.length <= 4) return { ok: false, status: 429, headers: new Headers({ 'retry-after': '1' }) };
-    return { ok: true, status: 200, json: async () => ({ id: 'x' }) };
+    return Response.json({ id: 'x' });
   };
   process.env.ORD_RETRY_ATTEMPTS = '2';
   try {
@@ -105,7 +105,7 @@ test('a 429 waits for Retry-After and repeats the same request until it passes',
 test('without a 429 a request goes out once and waits for nothing', async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
-  globalThis.fetch = async () => { calls++; return { ok: true, status: 200, json: async () => ({ id: 'y' }) }; };
+  globalThis.fetch = async () => { calls++; return Response.json({ id: 'y' }); };
   try {
     const mod = await import(`./ord.mjs?t200=${Date.now()}`);
     const started = Date.now();
