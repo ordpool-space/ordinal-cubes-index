@@ -20,11 +20,17 @@ fi
 
 cursor_of() { node -e "let s=''; process.stdin.on('data',d=>s+=d); process.stdin.on('end',()=>console.log(JSON.parse(s).lastScannedNumber))"; }
 
+# The cursor this run started from: what the checkout holds before our commit.
+started_from="$(git rev-parse HEAD:data/cursor.json)"
+
 # Regression safety net: when the remote cursor is ahead of what this run
 # produced, nothing is pushed. An old checkout must not overwrite a newer
-# state committed by a backfill or by hand.
+# state committed by a backfill or by hand. A remote cursor that is still the
+# very one this run started from is no newer state: then the run went back on
+# purpose, behind replaced blocks.
 stop_if_behind() {
   local remote
+  if [ "$(git rev-parse origin/main:data/cursor.json)" = "$started_from" ]; then return; fi
   remote="$(git show origin/main:data/cursor.json | cursor_of)"
   if [ "$local_cursor" -lt "$remote" ]; then
     echo "Local cursor #$local_cursor is behind the remote's #$remote, nothing pushed."
@@ -47,8 +53,9 @@ for attempt in 1 2 3 4 5; do
     exit 0
   fi
   echo "attempt $attempt: push rejected, rebasing"
-  git pull --quiet --rebase --autostash origin main
+  git fetch --quiet origin main
   stop_if_behind
+  git rebase --quiet --autostash origin/main
   sleep "${PUSH_RETRY_SECONDS:-3}"
 done
 

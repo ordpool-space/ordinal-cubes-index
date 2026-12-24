@@ -145,6 +145,18 @@ export const getContent = (id) =>
 export const getStatus = () =>
   getJson('/status');
 
+async function getPlain(path, shape) {
+  const text = (await getText(path)).trim();
+  if (!shape.test(text)) throw new Error(`ord ${path}: unexpected answer`);
+  return text;
+}
+
+/** /blockheight → height of the newest block ord has indexed. */
+export const getBlockHeight = async () => Number(await getPlain('/blockheight', /^\d+$/));
+
+/** /blockhash/{height} → hash of the block at that height; throws on anything that is not one. */
+export const getBlockHash = (height) => getPlain(`/blockhash/${height}`, /^[0-9a-f]{64}$/);
+
 /**
  * True when the failure was a 404 — either the last attempt hit 404
  * OR any attempt in the retry chain did. Callers use this to exit

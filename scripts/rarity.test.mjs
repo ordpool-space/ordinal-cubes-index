@@ -39,6 +39,7 @@ Promise.all(ids.map(async (id) => {
 async function rarity(answer, { everywhere = false, sides, env = {} } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'rarity-'));
   await writeFile(path.join(dir, 'cubes.json'), JSON.stringify(CUBES));
+  await writeFile(path.join(dir, 'cursor.json'), JSON.stringify({ chainHeight: 900_102 }));
   if (sides) await writeFile(path.join(dir, 'sides.json'), JSON.stringify(sides));
   const browser = path.join(dir, 'browser.cjs');
   await writeFile(browser, BROWSER);
@@ -78,7 +79,7 @@ test('a side in an encoding no browser reads (406) is black on its own cube, the
   const { code, out, rows, sides } = await rarity((_, res) => { res.writeHead(406); res.end(); });
   assert.equal(code, 0, out);
   assert.deepEqual(rows, ONLY_ITS_OWN_CUBE);
-  assert.deepEqual([sides[ODD].exists, sides[ODD].contentType, sides[ODD].renderable], [true, null, false]);
+  assert.deepEqual([sides[ODD].exists, sides[ODD].contentType, sides[ODD].renderable, sides[ODD].seenAtHeight], [true, null, false, 900_102]);
 });
 
 test('a side that never finishes loading is named and black on its own cube, the others are scored', async () => {

@@ -12,14 +12,14 @@
 // per id prefix) and takes a few minutes; later runs only touch new sides.
 
 import path from 'node:path';
-import { computeRarity } from './score.mjs';
+import { computeRarity, RARITY_PATH } from './score.mjs';
 import { ensureSides, loadSides, saveSides } from './sides.mjs';
 import { DATA_DIR } from './data-dir.mjs';
 import { readJson, writeJson } from './json-io.mjs';
 import { runMain } from './cli.mjs';
 
 const CUBES_PATH = path.join(DATA_DIR, 'cubes.json');
-const RARITY_PATH = path.join(DATA_DIR, 'rarity.json');
+const CURSOR_PATH = path.join(DATA_DIR, 'cursor.json');
 
 /** How long one run starts probe pages; what is left open is resolved by the next run. */
 const PROBE_RUN_BUDGET_MS = Number(process.env.PROBE_RUN_BUDGET_MS ?? 5 * 60_000);
@@ -30,7 +30,8 @@ async function main() {
   const sides = await loadSides();
 
   if (process.env.SKIP_SIDES !== '1') {
-    const { resolved, unsettled } = await ensureSides(cubes, sides, { deadline: startedAt + PROBE_RUN_BUDGET_MS });
+    const { chainHeight } = await readJson(CURSOR_PATH);
+    const { resolved, unsettled } = await ensureSides(cubes, sides, { deadline: startedAt + PROBE_RUN_BUDGET_MS, chainHeight });
     if (resolved > 0) await saveSides(sides);
     // No half-scored index: the settled sides are kept for the next run,
     // rarity.json stays as it was, and this run reports the failure.

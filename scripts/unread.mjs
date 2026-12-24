@@ -49,6 +49,12 @@ export function listForRetry(unread, inscriptionId, inscriptionNumber, now = new
   return true;
 }
 
+/** Forgets everything numbered above `lastNumber`: the walk meets those numbers again. */
+export function forgetAbove(unread, lastNumber) {
+  unread.retry = unread.retry.filter((e) => e.inscriptionNumber <= lastNumber);
+  if (unread.stoppedAt?.inscriptionNumber > lastNumber) unread.stoppedAt = null;
+}
+
 /**
  * Asks for the listed inscriptions again, the longest untried first, until
  * `deadline`. `read` returns once an inscription is read, which takes it off

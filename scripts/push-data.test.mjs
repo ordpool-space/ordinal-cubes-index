@@ -79,3 +79,30 @@ test('code that lands on main in between is kept, and our result goes on top', a
   assert.deepEqual([at('code.txt'), JSON.parse(at('data/cursor.json')).lastScannedNumber], ['code', 130]);
   assert.equal(await readFile(path.join(ours, 'code.txt'), 'utf-8'), 'code');
 });
+
+test('a run that went back behind replaced blocks pushes its lower cursor', async () => {
+  const { clone, at } = await remote();
+  const dir = clone('run');
+  await setCursor(dir, 90);
+  push(dir, 'grind');
+  assert.equal(JSON.parse(at('data/cursor.json')).lastScannedNumber, 90);
+});
+
+test('it does so after code landed on main in between, but not over a cursor that moved', async () => {
+  const { clone, at } = await remote();
+  const [ours, code, late, moved] = ['ours', 'code', 'late', 'moved'].map(clone);
+  await writeFile(path.join(code, 'code.txt'), 'code');
+  sh(code, 'git', 'add', '.');
+  sh(code, 'git', 'commit', '-q', '-m', 'code');
+  sh(code, 'git', 'push', '-q', 'origin', 'main');
+  await setCursor(ours, 90);
+  assert.match(push(ours, 'grind'), /attempt 1: push rejected[\s\S]*succeeded on attempt 2/);
+  assert.deepEqual([at('code.txt'), JSON.parse(at('data/cursor.json')).lastScannedNumber], ['code', 90]);
+
+  sh(moved, 'git', 'pull', '-q', 'origin', 'main');
+  await setCursor(moved, 95);
+  push(moved, 'grind');
+  await setCursor(late, 80);
+  assert.match(push(late, 'grind'), /behind the remote/);
+  assert.equal(JSON.parse(at('data/cursor.json')).lastScannedNumber, 95);
+});

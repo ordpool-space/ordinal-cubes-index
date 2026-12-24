@@ -1,7 +1,7 @@
 // Per-side facts behind the rarity score, cached in data/sides.json.
 //
 // A side inscription is immutable, so each id is resolved once and the
-// answer is kept forever:
+// answer is kept, unless the blocks it was seen in are replaced:
 //
 //   {
 //     "contentType": "image/png",   // as served for /content/<id>; null when missing
@@ -9,7 +9,8 @@
 //     "renderable": true,           // decodes as an image in Chrome (probe.mjs)
 //     "width": 600, "height": 600,  // decoded size, 0 when not renderable
 //     "texture": true,              // the browser takes it as a WebGL texture
-//     "collection": "omb"           // Magic Eden symbol, null when unknown
+//     "collection": "omb",          // Magic Eden symbol, null when unknown
+//     "seenAtHeight": 981444        // chain height the answer belongs to
 //   }
 //
 // `texture: false` is the side that decodes but is refused as a texture source
@@ -81,6 +82,17 @@ export async function loadSides() {
     if (err.code === 'ENOENT') return {};
     throw err;
   }
+}
+
+/**
+ * The entries that still hold when every block above `height` was replaced:
+ * an inscription may have gone, or appeared, with those blocks. The block at
+ * `height` itself counts as replaced, because an answer can come from a block
+ * that arrived just after the height was noted. An entry without
+ * `seenAtHeight` is older than any block that can still be replaced.
+ */
+export function sidesSeenBelow(sides, height) {
+  return Object.fromEntries(Object.entries(sides).filter(([, side]) => !(side.seenAtHeight >= height)));
 }
 
 /** Writes sides.json with sorted keys so reruns produce byte-identical files. */
@@ -183,8 +195,9 @@ async function topUpTexture(ids, sides, opts) {
  * (mutated in place). Returns `{ resolved, unsettled }`: ids whose image
  * probe did not settle are left out, so the caller can keep the progress
  * and retry them on a later run. No probe page starts after `deadline`.
+ * `chainHeight` is noted on every new entry (`seenAtHeight`).
  */
-export async function ensureSides(cubes, sides, { log = console.log, deadline = Infinity } = {}) {
+export async function ensureSides(cubes, sides, { log = console.log, deadline = Infinity, chainHeight } = {}) {
   const all = [...collectSideIds(cubes)];
   // A side known to render, to tell a side that never finishes from a host that does not answer.
   const control = Object.keys(sides).find((id) => sides[id].renderable && INSCRIPTION_ID.test(id));
@@ -216,6 +229,7 @@ export async function ensureSides(cubes, sides, { log = console.log, deadline = 
       height: image.height,
       texture: image.texture,
       collection: collections.get(id) ?? null,
+      ...(chainHeight === undefined ? {} : { seenAtHeight: chainHeight }),
     };
     resolved++;
   }

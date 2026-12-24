@@ -18,16 +18,24 @@
 // (data/unread.json) and the walk continues behind it; every run asks for the
 // listed ones again, so nothing is lost.
 //
+// A run reads up to the block that was the newest when it started. It keeps
+// the hashes of the last blocks it read (chain.mjs), and the next run compares
+// them with ord's chain: when blocks were replaced, everything read from them
+// is dropped and the walk goes back to the newest block that still stands.
+//
 // Designed to be idempotent: re-running with no new inscriptions is a no-op.
 
 import path from 'node:path';
 import { appendFile } from 'node:fs/promises';
-import { getInscription, getStatus, isNotFoundError, isUnreadableEncodingError, rateLimitStats } from './ord.mjs';
+import { getBlockHash, getBlockHeight, getInscription, getStatus, isNotFoundError, isUnreadableEncodingError, rateLimitStats } from './ord.mjs';
 import { readCube } from './cube-reader.mjs';
 import { applyPositionalNames } from './sort.mjs';
 import { DATA_DIR } from './data-dir.mjs';
 import { readJson, writeJson } from './json-io.mjs';
-import { countFailedRun, listForRetry, loadUnread, MAX_FAILED_RUNS, retryListed, saveUnread } from './unread.mjs';
+import { countFailedRun, forgetAbove, listForRetry, loadUnread, MAX_FAILED_RUNS, retryListed, saveUnread } from './unread.mjs';
+import { compareBlocks, rememberBlocks } from './chain.mjs';
+import { computeRarity, RARITY_PATH } from './score.mjs';
+import { loadSides, saveSides, sidesOf, sidesSeenBelow } from './sides.mjs';
 import { runMain } from './cli.mjs';
 
 const CUBES_PATH = path.join(DATA_DIR, 'cubes.json');
@@ -117,23 +125,54 @@ async function firstReadableBehind(unreadId, before, prefetched) {
   return found;
 }
 
+/**
+ * Writes the side facts and the rarity without what was read above `anchor`.
+ * The rarity step resolves the dropped facts again and scores anew; until then
+ * rarity.json covers the cubes that remain.
+ */
+async function dropRarityAbove(anchor, cubes) {
+  const sides = await loadSides();
+  const known = cubes.filter((cube) => sidesOf(cube).every((id) => sides[id]));
+  await writeJson(RARITY_PATH, computeRarity(known, sides));
+  await saveSides(sidesSeenBelow(sides, anchor.height));
+}
+
 async function main() {
   const startedAt = Date.now();
 
-  const cubes = await readJson(CUBES_PATH);
+  let cubes = await readJson(CUBES_PATH);
   const cursor = await readJson(CURSOR_PATH);
+  // Nothing above this block is read, and its hash is asked for once more
+  // before anything is written: as long as it stands, so does all below it.
+  const chainHeight = await getBlockHeight();
+  const chainHash = await getBlockHash(chainHeight);
+  const recentBlocks = cursor.recentBlocks ?? [];
+  const { state, anchor } = await compareBlocks(recentBlocks, chainHeight);
+  if (state === 'waiting') {
+    console.log(`::warning title=ord is behind::it has indexed up to block #${chainHeight}, this index up to #${recentBlocks.at(-1).height}; nothing to do until it catches up`);
+    return;
+  }
   // blessed_inscriptions is a count, so the newest inscription's number is one
   // less. Using the count directly overstates the gap and makes the STOP_AT_TIP
   // comparison below unreachable.
   const tip = (await getStatus()).blessed_inscriptions - 1;
 
   console.log(`Cursor: ${cursor.lastScannedId} (#${cursor.lastScannedNumber})`);
+  console.log(`Chain:  block #${chainHeight} ${chainHash}`);
   console.log(`Tip:    ${tip}  (gap ${(tip - cursor.lastScannedNumber).toLocaleString()})`);
   console.log(`Budget: ${TIME_BUDGET_MS / 1000}s${Number.isFinite(MAX_ITERATIONS) ? `, at most ${MAX_ITERATIONS} inscriptions` : ''}`);
 
+  const unread = await loadUnread();
+  if (anchor) {
+    const kept = cubes.filter((c) => c.blockHeight <= anchor.height);
+    console.log(`::warning title=Blocks replaced::everything above block #${anchor.height} is read again from #${anchor.lastNumber} on; ${cubes.length - kept.length} cube(s) dropped until then`);
+    cubes = kept;
+    forgetAbove(unread, anchor.lastNumber);
+  }
+  const blocks = rememberBlocks(anchor ? recentBlocks.filter((b) => b.height <= anchor.height) : recentBlocks);
+
   const knownIds = new Set(cubes.map((c) => c.inscriptionId));
   const foundThisRun = [];
-  const unread = await loadUnread();
   const newlyUnread = [];
 
   /** Adds the inscription to the index when it is a cube; throws when it cannot be read. */
@@ -148,15 +187,12 @@ async function main() {
 
   let currentMeta;
   try {
-    currentMeta = await getInscription(cursor.lastScannedId);
+    currentMeta = await getInscription(anchor?.lastId ?? cursor.lastScannedId);
   } catch (err) {
-    // ord tip can regress relative to our cursor (a reorg, or an
-    // upstream hiccup that outlasts the retry budget). The cursor's
-    // inscription id genuinely doesn't resolve. Exit cleanly: the next
-    // scheduled run tries again once ord catches back up, and CI stays
-    // green instead of turning red on a transient upstream state we
-    // don't control.
-    if (isNotFoundError(err)) {
+    // Without remembered blocks a 404 cannot be told from an ord that is
+    // behind: exit cleanly, the next scheduled run tries again. With them the
+    // block stands, so the inscription has to be there, and the run fails.
+    if (recentBlocks.length === 0 && isNotFoundError(err)) {
       console.warn(`Cursor 404 after retries — ord probably in a rewind window (tip=${tip}, cursor #${cursor.lastScannedNumber}). Exiting clean; the next run will retry.`);
       return;
     }
@@ -172,6 +208,7 @@ async function main() {
   // The last inscription the walk has read. The cursor names it, because the
   // next run starts by reading it once more.
   let lastRead = currentMeta;
+  blocks.read(lastRead);
 
   // Pull the range ahead of the cursor in parallel, one window at a time, so the
   // walk below reads metadata from memory instead of paying a round-trip before
@@ -207,9 +244,15 @@ async function main() {
     let failure = null;
     try {
       nextMeta = prefetched.get(nextId) ?? await getInscription(nextId);
-      await indexIfCube(nextMeta);
+      if (nextMeta.height <= chainHeight) await indexIfCube(nextMeta);
     } catch (err) {
       failure = err;
+    }
+
+    if (nextMeta?.height > chainHeight) {
+      reachedTip = true;
+      console.log(`  read everything up to block #${chainHeight}`);
+      break;
     }
 
     if (failure) {
@@ -230,7 +273,7 @@ async function main() {
       // Without its metadata the way on is the next inscription that can be
       // read. The cursor needs one: it starts the next run.
       const behind = nextMeta ? null : await firstReadableBehind(nextId, currentMeta.number, prefetched);
-      if (!nextMeta && !behind) {
+      if (!nextMeta && !(behind?.height <= chainHeight)) {
         console.warn('  no readable inscription behind it yet; stopping before it');
         break;
       }
@@ -252,6 +295,7 @@ async function main() {
     if (!failure) unread.stoppedAt = null;
     currentMeta = nextMeta;
     lastRead = nextMeta;
+    blocks.read(lastRead);
     iter++;
 
     if (iter % HEARTBEAT_EVERY === 0) {
@@ -264,12 +308,19 @@ async function main() {
     }
   }
 
+  const newestBlocks = await blocks.newest();
+  if (await getBlockHash(chainHeight) !== chainHash) {
+    console.log(`::warning title=Blocks replaced::block #${chainHeight} was replaced while this run was reading; nothing written, the next run reads again`);
+    return;
+  }
+
   // Merge & re-rank — applyPositionalNames sorts by (blockHeight, number)
   // and reassigns "Ordinal Cube #N" labels from the sorted position.
-  if (foundThisRun.length > 0) {
+  if (foundThisRun.length > 0 || anchor) {
     cubes.push(...foundThisRun);
     const renamed = applyPositionalNames(cubes);
     await writeJson(CUBES_PATH, renamed);
+    if (anchor) await dropRarityAbove(anchor, renamed);
   }
 
   await saveUnread(unread);
@@ -294,6 +345,8 @@ async function main() {
     lastScannedBlockHeight: lastRead.height,
     lastScannedBlockTimestamp: lastRead.timestamp,
     blessedTipAtLastRun: tip,
+    chainHeight,
+    recentBlocks: newestBlocks,
     lastScanAt: new Date().toISOString(),
     source: 'grind',
   };

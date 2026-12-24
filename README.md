@@ -39,14 +39,18 @@ Three different versions have been released so far, each with minor bug fixes an
   "lastScannedId": "…",
   "lastScannedNumber": 96141606,
   "blessedTipAtLastRun": 126690338,
+  "chainHeight": 981444,
+  "recentBlocks": [{ "height": 981444, "hash": "0000…", "lastId": "…i0", "lastNumber": 96141606 }],
   "lastScanAt": "2026-06-18T…",
   "source": "bootstrap"
 }
 ```
 
+`chainHeight` is the newest block when the run started, `recentBlocks` the last twelve blocks something was read from (see [Replaced blocks](#replaced-blocks)).
+
 `data/validation.json` records the result of the one-time bootstrap run (530 cubes pulled from the Magic Eden archive, re-validated against our own ord).
 
-`data/sides.json` holds one entry per side inscription ever used on a cube, resolved once and kept forever (the inscription is immutable):
+`data/sides.json` holds one entry per side inscription ever used on a cube, resolved once and kept (the inscription is immutable) unless the blocks it was seen in are replaced; `seenAtHeight` is the chain height the answer belongs to:
 
 ```json
 "df58fbb44dbb2a9b17405f944c8ff966fd120cccda87873f3206f012ea239bebi0": {
@@ -56,7 +60,8 @@ Three different versions have been released so far, each with minor bug fixes an
   "width": 600,
   "height": 600,
   "texture": true,
-  "collection": "bitcoinonezero"
+  "collection": "bitcoinonezero",
+  "seenAtHeight": 981444
 }
 ```
 
@@ -110,6 +115,19 @@ Each run of `scripts/grind.mjs` picks up wherever the cursor left off and walks 
 Every request has a deadline and a size limit counted in decoded bytes. A body far larger than any cube is no cube.
 
 An inscription that cannot be read (metadata, or the content of one shaped like a cube) stops the walk in front of it, and the next run asks again. After three such runs, or at once when ord answers 406, it goes onto the retry list in `data/unread.json` and the walk continues behind it. Every run asks for the listed ones again, for up to a minute, so a cube among them enters the index as soon as it can be read. A run that puts something new on the list pushes its result and then ends red; while anything is listed, every run shows a warning with the numbers.
+
+### Replaced blocks
+
+Now and then Bitcoin replaces its newest blocks with others. Every run therefore compares the hashes in `recentBlocks` with ord's chain before it reads on:
+
+- All stand: the walk continues at the cursor.
+- Newer ones were replaced: cubes, listed inscriptions, rarity rows and side facts read from them are dropped, and the walk goes back to the last inscription of the newest block that still stands. The cursor may end up lower than before.
+- ord has not indexed the newest ones yet: the run waits and changes nothing.
+- ord gives no usable answer: the run ends red and changes nothing.
+
+A run reads up to the block that was the newest when it started, and asks for that block's hash again before it writes.
+
+If none of the remembered blocks stands, every run ends red until someone looks. First make sure ord is on the right chain. Then pick an inscription in a block below the replaced ones, set `lastScannedId` and `lastScannedNumber` in `data/cursor.json` to it, remove `recentBlocks`, and delete the cubes above that block from `data/cubes.json` and the entries above that number from `data/unread.json`. The next run reads everything behind it again.
 
 **Phase D — Rarity** (`scripts/rarity.mjs`, runs after every grind)
 

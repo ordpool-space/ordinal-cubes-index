@@ -25,17 +25,23 @@ const LAST = 1029;
 const CUBES = [1010, 1020];
 const idOf = (n) => `${n.toString(16).padStart(64, '0')}i0`;
 
-function metaOf(n, cubes = CUBES) {
+/** Ten inscriptions per block. */
+const heightOf = (n) => 900_000 + Math.floor(n / 10);
+const TIP_HEIGHT = heightOf(LAST);
+/** The hash of a block; `branch` tells two blocks at the same height apart. */
+const hashOf = (height, branch = 0) => `${branch}${String(height).padStart(63, '0')}`;
+
+function metaOf(n, cubes = CUBES, idAt = idOf) {
   const cube = cubes.includes(n);
   return {
-    id: idOf(n),
+    id: idAt(n),
     number: n,
-    height: 900_000 + Math.floor(n / 10),
+    height: heightOf(n),
     timestamp: 1_790_000_000 + n,
     content_type: cube ? 'text/html;charset=utf-8' : 'image/png',
     content_length: cube ? CUBE_BODY.length : 100,
-    next: n < LAST ? idOf(n + 1) : null,
-    previous: n > FIRST ? idOf(n - 1) : null,
+    next: n < LAST ? idAt(n + 1) : null,
+    previous: n > FIRST ? idAt(n - 1) : null,
   };
 }
 
@@ -44,23 +50,34 @@ function metaOf(n, cubes = CUBES) {
  * esplora's `/tx/<txid>`. `faults.content` answers 500 for one id's content;
  * `faults.hang` never answers the metadata of one number. `faults.cubes` are
  * the numbers that are cubes, `faults.meta` and `faults.body` answer the
- * metadata or the content of a number themselves.
+ * metadata or the content of a number themselves. `faults.ids` gives a number
+ * another inscription than `idOf`. `faults.height` is the newest indexed block,
+ * `faults.hash` answers `/blockhash/<height>` (null: 500).
  */
 async function startStub(faults = {}) {
+  const idAt = (n) => faults.ids?.(n) ?? idOf(n);
+  const tipHeight = faults.height ?? TIP_HEIGHT;
   const byId = new Map();
-  for (let n = FIRST; n <= LAST; n++) byId.set(idOf(n), n);
+  for (let n = FIRST; n <= LAST; n++) byId.set(idAt(n), n);
   const server = http.createServer((req, res) => {
     const json = (v) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)); };
     const url = req.url ?? '';
     if (url === '/status') return json({ blessed_inscriptions: LAST + 1 });
-    let m = url.match(/^\/inscription\/(.+)$/);
+    if (url === '/blockheight') return res.end(String(tipHeight));
+    let m = url.match(/^\/blockhash\/(\d+)$/);
+    if (m) {
+      const hash = Number(m[1]) > tipHeight ? undefined : (faults.hash ?? hashOf)(Number(m[1]));
+      if (!hash) res.writeHead(hash === undefined ? 404 : 500);
+      return res.end(hash ?? undefined);
+    }
+    m = url.match(/^\/inscription\/(.+)$/);
     if (m) {
       const n = /^\d+$/.test(m[1]) ? Number(m[1]) : byId.get(m[1]);
       if (n === undefined || n < FIRST || n > LAST) { res.writeHead(404); return res.end(); }
       if (n === faults.hang) return undefined;
       if (faults.meta?.[n]) return faults.meta[n](res);
-      if (faults.slowMs) return void setTimeout(() => json(metaOf(n)), faults.slowMs);
-      return json(metaOf(n, faults.cubes));
+      if (faults.slowMs) return void setTimeout(() => json(metaOf(n, faults.cubes, idAt)), faults.slowMs);
+      return json(metaOf(n, faults.cubes, idAt));
     }
     m = url.match(/^\/content\/(.+)$/);
     if (m) {
@@ -308,4 +325,130 @@ test('the inscription behind does not follow the one that cannot be read: the wa
   for (let run = 1; run <= 4; run++) await runWith(dir, { meta: { 1012: status(404), 1013: elsewhere } });
   assert.equal((await stateOf(dir)).cursor.lastScannedNumber, 1011);
   assert.deepEqual((await unreadOf(dir)).retry, []);
+});
+
+// --- replaced blocks ---------------------------------------------------------
+
+/** Every number from `first` on holds another inscription, and their blocks other hashes. */
+const replacedFrom = (first, extra = {}) => ({
+  ids: (n) => extra.remined?.[n] ?? (n >= first ? idOf(n + 5000) : idOf(n)),
+  hash: (height) => hashOf(height, height >= heightOf(first) ? 1 : 0),
+  ...extra,
+});
+const jsonOf = async (dir, name) => JSON.parse(await readFile(path.join(dir, name), 'utf-8'));
+const side = (extra = {}) => ({ contentType: 'image/png', exists: true, renderable: true, width: 1, height: 1, texture: true, collection: null, ...extra });
+const FILES = ['cubes.json', 'cursor.json', 'unread.json', 'sides.json', 'rarity.json'];
+
+/** The files of an index that has walked the first chain to its tip and scored it. */
+async function walked(faults = {}, sides = Object.fromEntries(SIDES.map((id) => [id, side()]))) {
+  const dir = await freshDataDir();
+  await runWith(dir, faults);
+  await writeFile(path.join(dir, 'sides.json'), JSON.stringify(sides));
+  await writeFile(path.join(dir, 'rarity.json'), JSON.stringify({ cubes: (await stateOf(dir)).cubes.map((c) => ({ inscriptionId: c.inscriptionId })) }));
+  return dir;
+}
+
+test('the cursor remembers the last blocks with their hashes, and nothing is dropped while they stand', async () => {
+  const dir = await walked();
+  const before = await stateOf(dir);
+  assert.equal(before.cursor.chainHeight, TIP_HEIGHT);
+  assert.deepEqual(before.cursor.recentBlocks, [100, 101, 102].map((h) => ({
+    height: 900_000 + h, hash: hashOf(900_000 + h), lastId: idOf(h * 10 + 9), lastNumber: h * 10 + 9,
+  })));
+  const { out } = await runWith(dir, {});
+  assert.deepEqual(await stateOf(dir), before);
+  assert.doesNotMatch(out, /Blocks replaced/);
+});
+
+test('an index that remembers no blocks yet starts remembering and drops nothing', async () => {
+  const dir = await walked();
+  const { recentBlocks: _none, ...cursor } = await jsonOf(dir, 'cursor.json');
+  await writeFile(path.join(dir, 'cursor.json'), JSON.stringify(cursor));
+  await runWith(dir, {});
+  const after = await stateOf(dir);
+  assert.deepEqual(numbersOf(after), CUBES);
+  assert.deepEqual(after.cursor.recentBlocks.map((b) => b.height), [TIP_HEIGHT]);
+});
+
+test('blocks replaced: cubes, listed inscriptions, rarity and side facts from them go, and the new blocks are read', async () => {
+  const early = `${'a'.repeat(64)}i0`;
+  const dir = await walked({ cubes: [1005, 1010, 1020], body: { 1025: status(406) } }, {
+    ...Object.fromEntries(SIDES.map((id) => [id, side({ seenAtHeight: heightOf(1005) - 5 })])),
+    [early]: side(),
+    ['b'.repeat(64) + 'i0']: side({ exists: false, renderable: false, seenAtHeight: TIP_HEIGHT }),
+    ['c'.repeat(64) + 'i0']: side({ seenAtHeight: heightOf(1009) }),
+  });
+  await writeFile(path.join(dir, 'unread.json'), JSON.stringify({
+    stoppedAt: { inscriptionId: idOf(1028), inscriptionNumber: 1028, failedRuns: 2 },
+    retry: [1003, 1025].map((n) => ({ inscriptionId: idOf(n), inscriptionNumber: n, since: '2026-01-01', lastTriedAt: '2026-01-01' })),
+  }));
+  // 1003 stays unreadable, so its entry shows that what lies below is kept.
+  // The cube 1020 is mined again as 1014, and 1027 is a new one.
+  const { out } = await runWith(dir, replacedFrom(1010, { cubes: [1005, 1014, 1027], remined: { 1014: idOf(1020) }, meta: { 1003: status(502) } }));
+  assert.match(out, /::warning title=Blocks replaced::everything above block #900100 .* 2 cube\(s\) dropped/);
+  const after = await stateOf(dir);
+  assert.deepEqual(after.cubes.map((c) => [c.inscriptionNumber, c.inscriptionId, c.blockHeight]), [
+    [1005, idOf(1005), 900_100], [1014, idOf(1020), 900_101], [1027, idOf(6027), 900_102],
+  ]);
+  assert.equal(after.cursor.lastScannedId, idOf(LAST + 5000));
+  assert.deepEqual(after.cursor.recentBlocks.map((b) => b.hash), [hashOf(900_100), hashOf(900_101, 1), hashOf(900_102, 1)]);
+  const unread = await unreadOf(dir);
+  assert.deepEqual([unread.stoppedAt, unread.retry.map((e) => e.inscriptionNumber)], [null, [1003]]);
+  assert.deepEqual(Object.keys(await jsonOf(dir, 'sides.json')).sort(), [...SIDES, early].sort());
+  assert.deepEqual((await jsonOf(dir, 'rarity.json')).cubes.map((c) => c.inscriptionId), after.cubes.map((c) => c.inscriptionId));
+});
+
+test('blocks replaced and nothing in their place yet: the cubes from them are gone and the cursor stands lower', async () => {
+  const dir = await walked();
+  await runWith(dir, { ...replacedFrom(1010), height: heightOf(1010), cubes: [] });
+  const after = await stateOf(dir);
+  assert.deepEqual([after.cubes, after.cursor.lastScannedNumber], [[], 1019]);
+  assert.deepEqual((await jsonOf(dir, 'rarity.json')).cubes, []);
+});
+
+test('ord behind the index on the same chain: the run waits and changes nothing', async () => {
+  const dir = await walked();
+  const before = await Promise.all(FILES.map((f) => readFile(path.join(dir, f), 'utf-8')));
+  const { out } = await runWith(dir, { height: TIP_HEIGHT - 1 });
+  assert.match(out, /::warning title=ord is behind::/);
+  assert.deepEqual(await Promise.all(FILES.map((f) => readFile(path.join(dir, f), 'utf-8'))), before);
+});
+
+for (const [name, faults, message] of [
+  ['no answer for a block hash', { hash: () => null }, /blockhash\/900102 — HTTP 500/],
+  ['an answer that is no block hash', { hash: () => '<html>' }, /blockhash\/900102: unexpected answer/],
+  ['no remembered block on the chain any more', { hash: (h) => hashOf(h, 1) }, /none of the 3 remembered blocks \(#900100 to #900102\)/],
+  ['the cursor missing although its block stands', { ids: (n) => (n === LAST ? idOf(7) : idOf(n)) }, /HTTP 404/],
+]) {
+  test(`${name}: the run fails and changes nothing`, async () => {
+    const dir = await walked();
+    const before = await Promise.all(FILES.map((f) => readFile(path.join(dir, f), 'utf-8')));
+    const stub = await startStub(faults);
+    try {
+      const { code, out } = await grind(dir, stub.base);
+      assert.equal(code, 1, out);
+      assert.match(out, message);
+    } finally { await stub.close(); }
+    assert.deepEqual(await Promise.all(FILES.map((f) => readFile(path.join(dir, f), 'utf-8'))), before);
+  });
+}
+
+test('a block replaced while the run reads: nothing is written, and the next run reads the new one', async () => {
+  const dir = await freshDataDir();
+  const before = await stateOf(dir);
+  let tipAsked = 0;
+  // The tip has one hash at the start and another from then on.
+  const { out } = await runWith(dir, { hash: (h) => hashOf(h, h === TIP_HEIGHT && tipAsked++ > 0 ? 1 : 0) });
+  assert.match(out, /was replaced while this run was reading/);
+  assert.deepEqual(await stateOf(dir), before);
+  await runWith(dir, replacedFrom(1020, { cubes: [1010, 1022] }));
+  assert.deepEqual(numbersOf(await stateOf(dir)), [1010, 1022]);
+});
+
+test('a run reads up to the block that was the newest at its start', async () => {
+  const dir = await freshDataDir();
+  await runWith(dir, { height: TIP_HEIGHT - 1 });
+  const after = await stateOf(dir);
+  assert.deepEqual([numbersOf(after), after.cursor.lastScannedNumber], [[1010], 1019]);
+  assert.equal(await reported(dir), 'behind=false');
 });

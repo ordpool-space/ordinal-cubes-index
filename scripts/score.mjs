@@ -23,8 +23,12 @@
 // start while a late cube can still climb to the top of everything below
 // them by choosing the collection well.
 
+import path from 'node:path';
+import { DATA_DIR } from './data-dir.mjs';
 import { compareByHeightThenNumber } from './sort.mjs';
 import { sidesOf } from './sides.mjs';
+
+export const RARITY_PATH = path.join(DATA_DIR, 'rarity.json');
 
 export const RULES = Object.freeze({
   tiers: Object.freeze([
