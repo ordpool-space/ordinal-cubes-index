@@ -3,7 +3,16 @@
   "lastScannedNumber": 128309717,
   "lastScannedBlockHeight": 981471,
   "lastScannedBlockTimestamp": 1798143898,
-  "blessedTipAtLastRun": 128309361,
-  "lastScanAt": "2026-12-24T20:30:05.733Z",
+  "blessedTipAtLastRun": 128309717,
+  "chainHeight": 981471,
+  "recentBlocks": [
+    {
+      "height": 981471,
+      "hash": "000000000000000000015ceae1c73eafd932fb5811e9d5c9d2150ac25bf776bf",
+      "lastId": "dead774a8ff3177f5bb65ed77c65cafee8618bb07f2f9ae15f243688025e6668i332",
+      "lastNumber": 128309717
+    }
+  ],
+  "lastScanAt": "2026-12-24T20:37:39.604Z",
   "source": "grind"
 }
