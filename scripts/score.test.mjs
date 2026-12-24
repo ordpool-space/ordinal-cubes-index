@@ -257,3 +257,22 @@ test('output is in canonical cube order and deterministic', () => {
   assert.deepEqual(once, twice);
   assert.equal(once.cubes[0].position, 0);
 });
+
+test('one inscription is one side, however its index is spelled', () => {
+  const [a, b, c] = [sixSides('spell-a'), sixSides('spell-b'), sixSides('spell-c')];
+  const facts = sidesFor(image([...a, ...b, ...c], null));
+  const first = cube(a);
+  const twice = cube([...b.slice(0, 5), b[0].replace(/i0$/, 'i00')]);
+  const later = cube([a[0].replace(/i0$/, 'i000'), ...c.slice(1)]);
+  const result = computeRarity([first, twice, later], facts);
+  assert.deepEqual(rowOf(result, first).cursed, []);
+  assert.deepEqual(rowOf(result, twice).cursed, ['duplicate-side']);
+  assert.deepEqual([rowOf(result, later).cursed, rowOf(result, later).reusedSides], [['reused-inscription'], [1]]);
+});
+
+test('an index keeps the zeros that count: i10 and i1 are two inscriptions', () => {
+  const s = sixSides('zeros');
+  s[1] = s[0].replace(/i0$/, 'i1');
+  s[2] = s[0].replace(/i0$/, 'i10');
+  assert.deepEqual(computeRarity([cube(s)], sidesFor(image(s, null))).cubes[0].cursed, []);
+});

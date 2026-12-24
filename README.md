@@ -121,7 +121,7 @@ Cubes are scored against each other, and the score moves with every new cube. Th
 
 **A cube is cursed, and gets no score, when any of these holds:**
 
-- two of its faces show the same inscription (`duplicate-side`);
+- two of its faces show the same inscription (`duplicate-side`), however its id is spelled: `…i7` and `…i07` are one;
 - a face is black because its side does not render as an image (`black-side`), which covers missing inscriptions, text, HTML, JSON, 3D models and undecodable bytes;
 - a side was already claimed by an earlier cube (`reused-inscription`). Each cube claims its six inscriptions in mint order, block height first and inscription number within a block, whether or not the claiming cube is itself cursed. First is first.
 

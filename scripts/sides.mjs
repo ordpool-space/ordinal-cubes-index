@@ -47,12 +47,22 @@ const UA = 'ordinal-cubes-index/1.0 (https://github.com/ordpool-space/ordinal-cu
 
 const SIDE_TRAITS = ['Side 1', 'Side 2', 'Side 3', 'Side 4', 'Side 5', 'Side 6'];
 
-/** The six side ids of a cube in face order (fewer when a trait is absent). */
+/**
+ * One spelling per inscription. The hosts read the index as a number, so
+ * `…i7` and `…i07` are the same inscription.
+ */
+const canonicalId = (id) => (INSCRIPTION_ID.test(id) ? id.replace(/i0+(?=\d)/, 'i') : id);
+
+/**
+ * The six side ids of a cube in face order (fewer when a trait is absent),
+ * each in its canonical spelling: facts, duplicates, claims and collections
+ * all go by the inscription. cubes.json keeps what the cube itself says.
+ */
 export function sidesOf(cube) {
   const values = [];
   for (const trait of SIDE_TRAITS) {
     const attr = cube.attributes?.find((a) => a.trait_type === trait);
-    if (attr && typeof attr.value === 'string') values.push(attr.value);
+    if (attr && typeof attr.value === 'string') values.push(canonicalId(attr.value));
   }
   return values;
 }
