@@ -17,7 +17,7 @@ permissions:
 
 # Never overlap. Concurrency serializes runs so a slow grind can't
 # race with a queued one. Combined with the "regression safety net"
-# in the commit&push step below (which skips the push if the remote
+# in scripts/push-data.sh (which skips the push if the remote
 # cursor is already ahead of ours), this fully protects data/cursor.json
 # from any race-induced rewind — the failure mode we hit on 2026-06-19
 # when a rebase --ours took the wrong side and clobbered a backfill.
@@ -37,9 +37,8 @@ env:
 jobs:
   grind:
     runs-on: ubuntu-latest
-    # The grind starts nothing after 8 minutes and the rarity step no probe page
-    # after 5; the rest is what is under way then, checkout and push. A run cut
-    # off here wrote no cursor, and the next one repeats it.
+    # The grind starts nothing after 8 minutes, the rarity step ends after 10;
+    # the rest is what is under way then, checkout and the two pushes.
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -54,70 +53,11 @@ jobs:
         id: grind
         run: npm run grind
 
-      # Resolves the sides of any new cube (content type, image probe in the
-      # runner's Chrome, Magic Eden collection) and recomputes the score over
-      # all cubes. With nothing new, both data files come out byte-identical.
-      # A run that cannot settle a side names it and exits non-zero without touching
-      # rarity.json; the grind's own result still ships, and the next run
-      # retries the side. The step is marked, not fatal, for that reason.
-      - name: Rarity
-        continue-on-error: true
-        run: npm run rarity
-
-      - name: Commit & push if changed
-        run: |
-          set -e
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-          git add data/cubes.json data/cursor.json data/sides.json data/rarity.json data/unread.json
-
-          if git diff --cached --quiet; then
-            echo "No changes."
-            exit 0
-          fi
-
-          # Regression safety net: if the remote cursor is already ahead of
-          # what this run produced, skip the push. Prevents an old checkout
-          # from clobbering a newer state committed by a backfill or an
-          # out-of-band manual update.
-          local_cursor=$(node -e "console.log(JSON.parse(require('fs').readFileSync('data/cursor.json','utf8')).lastScannedNumber)")
-          git fetch --quiet origin main
-          remote_cursor=$(git show origin/main:data/cursor.json | node -e "let s=''; process.stdin.on('data',d=>s+=d); process.stdin.on('end',()=>console.log(JSON.parse(s).lastScannedNumber))")
-
-          if [ "$local_cursor" -lt "$remote_cursor" ]; then
-            echo "Local cursor #$local_cursor is BEHIND remote #$remote_cursor — skipping push to avoid regression."
-            exit 0
-          fi
-
-          total=$(node -e "console.log(JSON.parse(require('fs').readFileSync('data/cubes.json','utf8')).length)")
-          git commit -m "chore: grind run — $total cubes, cursor at #$local_cursor"
-
-          # Push with rebase-retry so a stray concurrent push (e.g. a
-          # workflow_dispatch triggered during a scheduled run) doesn't
-          # abort the whole job. Retry up to 5 times, waiting a few
-          # seconds between attempts.
-          for attempt in 1 2 3 4 5; do
-            if git push; then
-              echo "push succeeded on attempt $attempt"
-              exit 0
-            fi
-            echo "attempt $attempt: push rejected — pulling and retrying"
-            git pull --rebase --autostash origin main
-
-            # Re-check the safety net after the rebase — if the remote
-            # advanced past us during the rebase, skip.
-            new_remote_cursor=$(git show origin/main:data/cursor.json | node -e "let s=''; process.stdin.on('data',d=>s+=d); process.stdin.on('end',()=>console.log(JSON.parse(s).lastScannedNumber))")
-            if [ "$local_cursor" -lt "$new_remote_cursor" ]; then
-              echo "Remote cursor advanced to #$new_remote_cursor during rebase — abandoning this run's commit."
-              exit 0
-            fi
-
-            sleep 3
-          done
-
-          echo "push failed after 5 attempts"
-          exit 1
+      # Before anything else runs: whatever happens to the runner after this, the
+      # next run continues behind what this one walked.
+      - name: Push the grind's result
+        id: push
+        run: scripts/push-data.sh grind
 
       # Still behind the tip and moving: start the next run now. A run started
       # with the workflow's GITHUB_TOKEN through workflow_dispatch does start a
@@ -132,9 +72,27 @@ jobs:
 
       # The index is pushed and the walk goes on; the run turns red once for
       # every inscription that newly went onto the retry list. While one stands
-      # there, every run carries a warning that names it.
+      # there, every run carries a warning that names it. The steps below run
+      # all the same.
       - name: Report inscriptions that could not be read
         if: steps.grind.outputs.newly_unread != ''
         run: |
           echo "::error title=Inscriptions not read::${{ steps.grind.outputs.newly_unread }} went onto the retry list in this run (data/unread.json)"
           exit 1
+
+      # Resolves the sides of any new cube (content type, image probe in the
+      # runner's Chrome, Magic Eden collection) and recomputes the score over
+      # all cubes. With nothing new, both data files come out byte-identical.
+      # A run that cannot settle a side names it and exits non-zero without
+      # touching rarity.json, and the next run retries the side. The step is
+      # marked, not fatal, for that reason. It starts no probe page after 5
+      # minutes; the limit here ends one that hangs all the same.
+      - name: Rarity
+        if: ${{ !cancelled() && steps.push.outcome == 'success' }}
+        timeout-minutes: 10
+        continue-on-error: true
+        run: npm run rarity
+
+      - name: Push the rarity
+        if: ${{ !cancelled() && steps.push.outcome == 'success' }}
+        run: scripts/push-data.sh rarity

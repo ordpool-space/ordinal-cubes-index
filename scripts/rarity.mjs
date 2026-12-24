@@ -11,11 +11,11 @@
 // ord request per side, image probes in batches of 50, one archive shard
 // per id prefix) and takes a few minutes; later runs only touch new sides.
 
-import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { computeRarity } from './score.mjs';
 import { ensureSides, loadSides, saveSides } from './sides.mjs';
 import { DATA_DIR } from './data-dir.mjs';
+import { readJson, writeJson } from './json-io.mjs';
 import { runMain } from './cli.mjs';
 
 const CUBES_PATH = path.join(DATA_DIR, 'cubes.json');
@@ -26,7 +26,7 @@ const PROBE_RUN_BUDGET_MS = Number(process.env.PROBE_RUN_BUDGET_MS ?? 5 * 60_000
 
 async function main() {
   const startedAt = Date.now();
-  const cubes = JSON.parse(await readFile(CUBES_PATH, 'utf-8'));
+  const cubes = await readJson(CUBES_PATH);
   const sides = await loadSides();
 
   if (process.env.SKIP_SIDES !== '1') {
@@ -38,7 +38,7 @@ async function main() {
   }
 
   const rarity = computeRarity(cubes, sides);
-  await writeFile(RARITY_PATH, JSON.stringify(rarity, null, 2) + '\n');
+  await writeJson(RARITY_PATH, rarity);
 
   const top = rarity.cubes
     .filter((c) => c.rank !== null)

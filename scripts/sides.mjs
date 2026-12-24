@@ -29,11 +29,12 @@
 // repeated once and only recorded when both passes agree. Ids that do not
 // even have the inscription-id shape are recorded without a round trip.
 
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { lookupCollections } from './collections.mjs';
 import { INSCRIPTION_ID, probeImages } from './probe.mjs';
 import { DATA_DIR } from './data-dir.mjs';
+import { writeJson } from './json-io.mjs';
 
 export const SIDES_PATH = path.join(DATA_DIR, 'sides.json');
 
@@ -76,7 +77,7 @@ export async function loadSides() {
 export async function saveSides(sides) {
   const sorted = {};
   for (const id of Object.keys(sides).sort()) sorted[id] = sides[id];
-  await writeFile(SIDES_PATH, JSON.stringify(sorted, null, 2) + '\n');
+  await writeJson(SIDES_PATH, sorted);
 }
 
 const UNREACHABLE = Object.freeze({
