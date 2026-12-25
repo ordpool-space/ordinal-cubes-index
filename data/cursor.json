@@ -1,84 +1,84 @@
 {
-  "lastScannedId": "9dc2e3c473249a8ca712a36622b12893384c5b01fd9298665501f4d3c6277b27i0",
-  "lastScannedNumber": 128314707,
-  "lastScannedBlockHeight": 981564,
-  "lastScannedBlockTimestamp": 1798209400,
-  "blessedTipAtLastRun": 128314707,
-  "chainHeight": 981564,
+  "lastScannedId": "47672fb9c1eeae3c1e688064b86c99eacc49c7d03020e60c3c5c7afd4245a2cci0",
+  "lastScannedNumber": 128315268,
+  "lastScannedBlockHeight": 981594,
+  "lastScannedBlockTimestamp": 1798228870,
+  "blessedTipAtLastRun": 128315268,
+  "chainHeight": 981594,
   "recentBlocks": [
     {
-      "height": 981553,
-      "hash": "000000000000000000000d074e441d3d97a34ffdc0234d3190599029875f86a7",
-      "lastId": "dddfc7ccaba9cd790cba5d934be498e2f8d4c79d016be2130694bb75b6fc46ebi0",
-      "lastNumber": 128314331
+      "height": 981583,
+      "hash": "00000000000000000000c9b3d77cecf783a718805d9f57e4b7603c388537aeaf",
+      "lastId": "6160bae0123557bda5b325027e161033a983ee283fd831b3942de8147b13e843i0",
+      "lastNumber": 128315152
     },
     {
-      "height": 981554,
-      "hash": "0000000000000000000201921895f3e973c9f7e692f22c8082c0285e1a2bc68c",
-      "lastId": "848e2688417d69ccd666a58a315372cd815878df83f9ea780cae5733a18c272fi0",
-      "lastNumber": 128314364
+      "height": 981584,
+      "hash": "00000000000000000000d51ee2e84964dd4414e6d0126ee537d7e6922e6a06df",
+      "lastId": "9e5f4ac4b8728fa56b0e770b40d9274ea2354ecaece6e5f6b2d4ff8be2b058eci0",
+      "lastNumber": 128315160
     },
     {
-      "height": 981555,
-      "hash": "000000000000000000017a86ce5570dbcb9f56593187ef798ecec0ce8b2bf43d",
-      "lastId": "7e4aaebd31b69ea506920510f8c1adb56e53ce7c4428c9439efdc6f0f9808c97i0",
-      "lastNumber": 128314418
+      "height": 981585,
+      "hash": "000000000000000000011300992c338ef0c0b1a8a1c5c4b8fea7b808714982be",
+      "lastId": "4cbdc51bbbc444a0b1decd090326c72919efeda808733e9ac4cbf9dcef4f4c21i3",
+      "lastNumber": 128315164
     },
     {
-      "height": 981556,
-      "hash": "00000000000000000001be5d4845b99a690e85c468f0e0548b08b88afebc6f94",
-      "lastId": "c530df266928bb39037578feec1b8827a24506ea0b5e1263ac449b68cd156909i0",
-      "lastNumber": 128314423
+      "height": 981586,
+      "hash": "0000000000000000000072ea5b41692081fb1f2797ef1b142eca215051a4f37b",
+      "lastId": "e6b4229cc28f4c75f701164d8af95db6c34fab783efb6b30a565d6208cc537f2i0",
+      "lastNumber": 128315168
     },
     {
-      "height": 981557,
-      "hash": "000000000000000000002d5f55bdc2e06f34e99e200a616678c6a96a8f1275bb",
-      "lastId": "18000051ea313250d6c4d37e58ad06e593708efede463b660d5b5b955306befai0",
-      "lastNumber": 128314596
+      "height": 981587,
+      "hash": "0000000000000000000175c6b586bf31fbf147db0415f707ade77364207a2353",
+      "lastId": "13376e2edb992a11a0eb3696ccfca792741ddbc1ff7af46ff53ffa6c9378ba09i0",
+      "lastNumber": 128315187
     },
     {
-      "height": 981558,
-      "hash": "00000000000000000000f6c3f9991c9c2963f58d00af95a3d9a542462dd2b1c1",
-      "lastId": "498208417fc418f83b717e94b415d91d7ada4f2904d6aca6fc8134a0bc803dfdi0",
-      "lastNumber": 128314609
+      "height": 981588,
+      "hash": "00000000000000000001a539d8998c00663f8f8dc498827b7b15779451447051",
+      "lastId": "dbeab7bd22aa59743f78f0a6421b0317bf8506988286d004c8ce72293636cfbfi0",
+      "lastNumber": 128315200
     },
     {
-      "height": 981559,
-      "hash": "000000000000000000001b929b487f4e2521bb2d121edfd04ed9370a64893bf5",
-      "lastId": "b573c7fb320b6ba6740aed59f437f25f8352a7a0b79efdc39e59c4b7f6a75255i0",
-      "lastNumber": 128314644
+      "height": 981589,
+      "hash": "00000000000000000001f47598cc12380fdf149c9259bf3d06ca3cec1ea63085",
+      "lastId": "c440204a8a8b182798a548f2423ec43e0ca2e0aef954f18bd71748a7600b6eb7i0",
+      "lastNumber": 128315202
     },
     {
-      "height": 981560,
-      "hash": "0000000000000000000033090be4c0745964b66791d8c6fc503cc9df16ab7633",
-      "lastId": "279e86577db5269fdd94602b8546ad56a6c73432b69d70e2550eb991beffe2e7i0",
-      "lastNumber": 128314655
+      "height": 981590,
+      "hash": "000000000000000000013c6170663fe48dd11844d75661ee45b25ffa43e53fc6",
+      "lastId": "0e2e73034c611bd6ce0c6f79205e03815249cba5374b6a4639550b6d14bb9b43i0",
+      "lastNumber": 128315208
     },
     {
-      "height": 981561,
-      "hash": "000000000000000000014072983f286c721aca2aed108593e9617acd264d8b5b",
-      "lastId": "83a269a3125f0e88dcfeb224b6d0bbb963c2d7102271c77097e5dbf2aacffbabi0",
-      "lastNumber": 128314660
+      "height": 981591,
+      "hash": "00000000000000000001442b2e55e3f47e9f6104fc09b7a3b205bba013850825",
+      "lastId": "96a9746c59fdb007fd519c0424ccc43f7aa77ced9e54c57f2c7c45300acd5289i0",
+      "lastNumber": 128315220
     },
     {
-      "height": 981562,
-      "hash": "000000000000000000003e1c477e7f0d03fa5a22e87ee681cd9db9bebc03fc73",
-      "lastId": "5c41131f20c3869ee7be668e8d61f337dca9f48416a70605d9c7d012af3b7c96i0",
-      "lastNumber": 128314668
+      "height": 981592,
+      "hash": "000000000000000000016b15f89d71b65d1049be312f861d2a886b1bacc576b8",
+      "lastId": "574e58d12970749fe0bf40b664773f136efef1b7a9214bf7af357a71fede0185i0",
+      "lastNumber": 128315252
     },
     {
-      "height": 981563,
-      "hash": "000000000000000000007c3f470d0492c4c589d5f5fba0ae3c6102897b29cd65",
-      "lastId": "5161113ce14d3d634986ae8a248262f45aa39c41bb9c4f60b3efa5fb023b654fi0",
-      "lastNumber": 128314687
+      "height": 981593,
+      "hash": "000000000000000000006e849fc4c289bd5cd8ff206ed44f807639a0186c68ee",
+      "lastId": "275ceca01e29be61f49b7ceeb7810cabda3e5c0c5d76f91c9e08d5d01b4aa708i0",
+      "lastNumber": 128315266
     },
     {
-      "height": 981564,
-      "hash": "00000000000000000000ffb1284376962b969301bd072460bfdc532f62d70cdf",
-      "lastId": "9dc2e3c473249a8ca712a36622b12893384c5b01fd9298665501f4d3c6277b27i0",
-      "lastNumber": 128314707
+      "height": 981594,
+      "hash": "0000000000000000000176791e1ab51494f2b2e18baab0dc631c0b02b6f7a18e",
+      "lastId": "47672fb9c1eeae3c1e688064b86c99eacc49c7d03020e60c3c5c7afd4245a2cci0",
+      "lastNumber": 128315268
     }
   ],
-  "lastScanAt": "2026-12-25T14:47:01.645Z",
+  "lastScanAt": "2026-12-25T20:16:54.766Z",
   "source": "grind"
 }
