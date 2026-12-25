@@ -26,6 +26,10 @@ test('rejects a missing content type without throwing', () => {
   assert.equal(looksLikeCubeShape({ content_length: 600 }), false);
 });
 
+test('the largest cube is the one the form of cubes-frontend offers (MAX_CUBE_BYTES)', () => {
+  assert.equal(MAX_LEN, 16_384);
+});
+
 test('length bounds are inclusive at both ends and exclusive just outside', () => {
   assert.equal(looksLikeCubeShape({ content_type: 'text/html', content_length: MIN_LEN }), true);
   assert.equal(looksLikeCubeShape({ content_type: 'text/html', content_length: MAX_LEN }), true);

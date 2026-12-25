@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync } from 'node:zlib';
+import { MAX_LEN } from './cube-shape.mjs';
 
 const GRIND = path.join(path.dirname(fileURLToPath(import.meta.url)), 'grind.mjs');
 const RENDERER = 'fed0eb2d943b1b6ce83c1d7bfb4639d3d44c7fdb161b1037c2fadaf630e55a55i0';
@@ -256,6 +257,29 @@ for (const [name, body] of [
     assert.deepEqual(await unreadOf(dir), { stoppedAt: null, retry: [] });
   });
 }
+
+test('the largest cube is indexed; one byte more is no cube, whether the metadata or only the body says so', async () => {
+  const cubeOf = (size) => {
+    const titled = (title) => CUBE_BODY.replace('<body>', `<head><title>${title}</title></head><body>`);
+    return titled('x'.repeat(size - titled('').length));
+  };
+  const asked = [];
+  const largest = cubeOf(MAX_LEN);
+  const tooLarge = cubeOf(MAX_LEN + 1);
+  const meta = (n, size) => (res) => res.end(JSON.stringify({ ...metaOf(n, [n]), content_length: size }));
+  const body = (n, html) => (res) => { asked.push(n); res.end(html); };
+  const dir = await freshDataDir();
+  await runWith(dir, {
+    meta: { 1011: meta(1011, MAX_LEN), 1012: meta(1012, MAX_LEN + 1), 1013: meta(1013, MAX_LEN) },
+    body: { 1011: body(1011, largest), 1012: body(1012, tooLarge), 1013: body(1013, tooLarge) },
+  });
+  const state = await stateOf(dir);
+  assert.deepEqual(numbersOf(state), [1010, 1011, 1020]);
+  assert.equal(state.cubes[1].contentLength, MAX_LEN);
+  assert.deepEqual(asked, [1011, 1013]);
+  assert.equal(state.cursor.lastScannedNumber, LAST);
+  assert.deepEqual(await unreadOf(dir), { stoppedAt: null, retry: [] });
+});
 
 for (const { name, faults, runs, listed } of [
   { name: 'content answers 404', faults: { body: { 1012: status(404) } }, runs: 3, listed: [[idOf(1012), 1012]] },

@@ -16,6 +16,7 @@
 // Limits: every attempt has one deadline covering headers and body, and every
 // body a maximum size counted in decoded bytes (read-body.mjs).
 
+import { MAX_LEN } from './cube-shape.mjs';
 import { readCappedText } from './read-body.mjs';
 
 export const ORD_BASE = process.env.ORD_BASE || 'https://ord.ordpool.space';
@@ -28,8 +29,8 @@ const RETRY_BASE_MS = Number(process.env.ORD_RETRY_BASE_MS ?? 750);
 /** Deadline of one attempt, from the request to the last byte of the body. */
 const TIMEOUT_MS = Number(process.env.ORD_TIMEOUT_MS ?? 20_000);
 
-/** Far above the 900 bytes of the longest cube (cube-shape.mjs). */
-export const MAX_CONTENT_BYTES = 64 * 1024;
+/** The largest cube, counted in decoded bytes. */
+export const MAX_CONTENT_BYTES = MAX_LEN;
 /** Twice the largest page our ord instance passes on. */
 export const MAX_JSON_BYTES = 8 * 1024 * 1024;
 
