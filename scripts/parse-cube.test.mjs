@@ -28,6 +28,8 @@ function parseWith(env, html) {
   return JSON.parse(out.toString());
 }
 
+const titled = (title) => body(MAINNET_V3).replace('<body>', `<head><title>${title}</title></head><body>`);
+
 const version = (traits) => traits?.find((t) => t.trait_type === 'Version')?.value ?? null;
 
 test('without an override the mainnet v3 renderer is a v3 cube', () => {
@@ -47,3 +49,16 @@ test('CUBE_RENDERER_ID_V3 takes the v3 slot: its cubes read as v3', () => {
 test('CUBE_RENDERER_ID_V3 replaces the mainnet v3 renderer rather than adding to it', () => {
   assert.equal(parseWith({ CUBE_RENDERER_ID_V3: OTHER_V3 }, body(MAINNET_V3)), null);
 });
+
+for (const [stored, shown] of [
+  ['A &amp; B &amp; C', 'A & B & C'],
+  ['&lt;b&gt; &lt;i&gt;', '<b> <i>'],
+  ['&quot;Cube&quot; &amp; &lt;Würfel&gt;', '"Cube" & <Würfel>'],
+  ['&amp;lt; &amp;amp; &amp;quot;', '&lt; &amp; &quot;'],
+  ["The OG's & The Rares", "The OG's & The Rares"],
+  ['&copy; &nope;', '&copy; &nope;'],
+]) {
+  test(`the title ${stored} reads as ${shown}`, () => {
+    assert.deepEqual(parseWith({}, titled(stored)).at(-1), { trait_type: 'Title', value: shown });
+  });
+}

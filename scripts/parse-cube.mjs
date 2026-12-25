@@ -1,6 +1,5 @@
-// Port of apps/shared/ordinals/parse-cube.ts (genesis repo). Behaviour is
-// preserved byte-for-byte so the grinder's output matches the cubes-frontend's
-// historical expectations.
+// Port of cubes-frontend's src/shared/ordinals/parse-cube.ts (genesis repo):
+// the index and the page read the same traits from the same body.
 
 const CUBE_REGEX = /^<html><!--cubes\.haushoppe\.art-->(<head><title>([^<>]*)<\/title><\/head>)?<body><script>t='([^']*)'<\/script><script src=\/content\/([^>]*)><\/script>$/;
 
@@ -14,6 +13,8 @@ export const CUBE_RENDERER_IDS = [
   '4c5b32a1bd0dc43b3540097bf0135de6b0389f55fe6fe06910e5393bf6591a42i0', // v2
   process.env.CUBE_RENDERER_ID_V3 || 'fed0eb2d943b1b6ce83c1d7bfb4639d3d44c7fdb161b1037c2fadaf630e55a55i0', // v3
 ];
+
+const TITLE_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"' };
 
 /**
  * Returns the array of cube traits when the body is a valid cube, `null` otherwise.
@@ -53,8 +54,10 @@ export function parseCube(cubeHtmlRaw) {
   ];
 
   if (titleMatch) {
-    // Match the original .replace (not .replaceAll) — historical compatibility.
-    const title = titleMatch.replace('&lt;', '<').replace('&gt;', '>');
+    // One pass, so a decoded `&` never starts another entity: `&amp;lt;` is the
+    // text `&lt;`, not `<`. These four are what cubes-frontend escapes. The
+    // title is plain text: whoever shows it must not insert it as HTML.
+    const title = titleMatch.replace(/&(amp|lt|gt|quot);/g, (_, name) => TITLE_ENTITIES[name]);
     traits.push({ trait_type: 'Title', value: title });
   }
 
